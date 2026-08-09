@@ -12,6 +12,7 @@ $FallbackRoot = $PSScriptRoot
 $WindowsTemp = ""
 $ArtifactRoot = ""
 $ReplayRoot = ""
+$WindowsUser = ""
 
 function Convert-ToWslPath([string]$Path) {
     if ($Path -match '^([A-Za-z]):[\\/](.*)$') {
@@ -20,6 +21,15 @@ function Convert-ToWslPath([string]$Path) {
         return "/mnt/$drive/$rest"
     }
     return $Path
+}
+
+function Test-WslWindowsInterop {
+    try {
+        & wsl.exe -d $Distro --cd $WslRepo sh -lc 'timeout 3s powershell.exe -NoProfile -Command "exit 0" >/dev/null 2>&1'
+        return $LASTEXITCODE -eq 0
+    } catch {
+        return $false
+    }
 }
 
 if ($Config) {
@@ -38,6 +48,7 @@ if ($Config) {
     $WindowsTemp = [string]$settings.temp_root
     $ArtifactRoot = [string]$settings.artifact_root
     $ReplayRoot = [string]$settings.replay_root
+    $WindowsUser = [string]$settings.windows_user
     if ([IO.Path]::GetFullPath([string]$settings.fallback_root) -ne [IO.Path]::GetFullPath($FallbackRoot)) {
         throw "Install config fallback_root does not match the launcher location."
     }
@@ -61,7 +72,7 @@ if (-not $forceWindows) {
     }
 }
 
-if ($running -contains $Distro) {
+if (($running -contains $Distro) -and (Test-WslWindowsInterop)) {
     $wslStageRoot = Convert-ToWslPath $StageRoot
     $wslArgs = @(
         "-d", $Distro,
@@ -81,6 +92,9 @@ if ($running -contains $Distro) {
     }
     if ($ReplayRoot) {
         $wslArgs += "IDA_MCP_REPLAY_DIR=$(Convert-ToWslPath $ReplayRoot)"
+    }
+    if ($WindowsUser) {
+        $wslArgs += "IDA_WINDOWS_USER=$WindowsUser"
     }
     $wslArgs += @("./.venv/bin/python", "-m", "ida_hybrid_manager.server", "--transport", "stdio")
     & wsl.exe @wslArgs
@@ -103,6 +117,9 @@ if ($ArtifactRoot) {
 }
 if ($ReplayRoot) {
     $env:IDA_MCP_REPLAY_DIR = $ReplayRoot
+}
+if ($WindowsUser) {
+    $env:IDA_WINDOWS_USER = $WindowsUser
 }
 $venvPython = Join-Path $FallbackRoot ".venv\Scripts\python.exe"
 $dependencyMarker = Join-Path $FallbackRoot ".ida-hybrid-manager-deps.sha256"

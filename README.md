@@ -63,6 +63,7 @@ What runs now:
 - the generated Codex config now launches the stdio entrypoint directly, without a shell wrapper
 - The config installer uses `IDA_MCP_PROFILE=lite` to keep the model-facing catalog small; set `IDA_MCP_PROFILE=full` only when direct top-level compatibility tools are needed.
 - The Windows Codex entry uses WSL when the configured distro is already running. If WSL is off, it uses the Windows-native fallback without starting WSL. Both paths share the same manager, registry, replay, and MCP implementation; only host process/path handling differs.
+- The Windows launcher also selects the native fallback when WSL is running but Windows interop is unavailable. Mounted Windows files are checked directly, so an interop failure is not misreported as a missing IDA installation.
 - The Windows fallback accepts Windows paths and keeps its managed data below the configured Windows root. Use `--root` once; later installs reuse `config.json`. `IDA_MANAGER_ROOT` remains available for automation.
 
 ## Test

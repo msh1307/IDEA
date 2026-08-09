@@ -1,7 +1,10 @@
+import tempfile
 import unittest
 from pathlib import Path
 
 from scripts.install_codex_config import (
+    _mounted_ida_install_root,
+    ida_install_root_exists,
     render_env_inline_table,
     render_windows_fallback_block,
     render_windows_server_block,
@@ -11,6 +14,15 @@ from scripts.install_manager_config import _windows_path, _windows_user, _wsl_pa
 
 
 class InstallConfigTests(unittest.TestCase):
+    def test_ida_root_is_discovered_from_mounted_windows_drives(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            install = Path(root) / "e" / "Tools" / "IDA Professional 9.3"
+            install.mkdir(parents=True)
+            (install / "ida.exe").touch()
+            (install / "idat.exe").touch()
+            self.assertEqual(_mounted_ida_install_root(Path(root)), r"E:\Tools\IDA Professional 9.3")
+            self.assertTrue(ida_install_root_exists(r"E:\Tools\IDA Professional 9.3", Path(root)))
+
     def test_installed_profiles_default_to_lite(self) -> None:
         repo = Path("/root/ida-hybrid-manager")
         wsl = render_wsl_server_block(repo, "127.0.0.1", r"C:\IDA", r"E:\stage")
@@ -52,9 +64,11 @@ class InstallConfigTests(unittest.TestCase):
             windows_temp=r"E:\ida-hybrid-manager\temp",
             artifact_root=r"E:\ida-hybrid-manager\artifacts",
             replay_root=r"E:\ida-hybrid-manager\replay",
+            windows_user="msh",
         )
         self.assertIn("IDA_WSL_TEMP = '/mnt/e/ida-hybrid-manager/temp'", env)
         self.assertIn("IDA_MCP_ARTIFACT_DIR = '/mnt/e/ida-hybrid-manager/artifacts'", env)
+        self.assertIn('IDA_WINDOWS_USER = "msh"', env)
 
     def test_windows_user_is_recovered_without_windows_interop(self) -> None:
         path = Path("/mnt/c/Users/msh/AppData/Local/ida-hybrid-manager/config.json")

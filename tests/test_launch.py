@@ -7,11 +7,25 @@ from pathlib import Path
 from unittest.mock import patch
 
 from ida_hybrid_manager import launch
-from ida_hybrid_manager.launch import IdaLauncher, STAGE_METADATA_NAME, _default_stage_root, _default_temp_root
+from ida_hybrid_manager.launch import (
+    IdaLauncher,
+    STAGE_METADATA_NAME,
+    _default_stage_root,
+    _default_temp_root,
+    _windows_local_appdata,
+    _windows_roaming_appdata,
+)
 from ida_hybrid_manager.pathing import to_windows_path
 
 
 class StageRootTests(unittest.TestCase):
+    def test_wsl_appdata_uses_configured_user_without_interop(self) -> None:
+        with patch.object(launch.HOST, "native_windows", False), patch.dict(
+            os.environ, {"IDA_WINDOWS_USER": "msh"}
+        ), patch("ida_hybrid_manager.launch._powershell_value", side_effect=AssertionError("no interop")):
+            self.assertEqual(_windows_roaming_appdata(), r"C:\Users\msh\AppData\Roaming")
+            self.assertEqual(_windows_local_appdata(), r"C:\Users\msh\AppData\Local")
+
     def test_windows_temp_ignores_wsl_only_override(self) -> None:
         with patch.object(launch.HOST, "native_windows", True), patch.dict(
             os.environ, {"IDA_WSL_TEMP": "/tmp/wsl-only"}

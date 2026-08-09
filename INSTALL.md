@@ -107,6 +107,7 @@ From WSL:
 - The shared daemon uses a fixed port and a lock file under the current host's temp directory.
 - The shared daemon health check now includes a build token derived from the daemon-side source files, so changing manager code forces daemon replacement automatically.
 - The installer now tries to auto-detect the installed IDA root and writes `IDA_INSTALL_ROOT` into the MCP config. Override with `IDA_INSTALL_ROOT` if needed.
+- A stored IDA root is reused only while `ida.exe` and `idat.exe` still exist. Mounted Windows drives are scanned directly before PowerShell is used.
 - Codex MCP configs are not hot-reloaded. Restart Codex after `config.toml` changes.
 - If IDA was already open when you patched the plugin, restart IDA or reopen the IDB.
 - Session-bearing responses expose a canonical `revision` block with `txid`, `snapshot_txid`, `requires_refresh`, `attached_client_count`, and `last_writer_client_id`.

@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import ExitStack, contextmanager
 import os
 from pathlib import Path
+import re
 import select
 import socket
 import subprocess
@@ -10,6 +11,20 @@ import tempfile
 import time
 from typing import Any, Iterator, TextIO
 from urllib.parse import urlsplit
+
+
+WINDOWS_DRIVE_RE = re.compile(r"^(?P<drive>[a-zA-Z]):[\\/](?P<rest>.*)$")
+
+
+def _mounted_windows_path(path: str, mount_root: Path = Path("/mnt")) -> Path | None:
+    match = WINDOWS_DRIVE_RE.match(path.strip())
+    if not match:
+        return None
+    drive_root = mount_root / match.group("drive").lower()
+    if not drive_root.is_dir():
+        return None
+    parts = [part for part in re.split(r"[\\/]", match.group("rest")) if part]
+    return drive_root.joinpath(*parts)
 
 
 class WslHostAdapter:
@@ -21,6 +36,9 @@ class WslHostAdapter:
         return Path(tempfile.gettempdir())
 
     def windows_path_exists(self, path: str) -> bool:
+        mounted = _mounted_windows_path(path)
+        if mounted is not None:
+            return mounted.exists()
         escaped = path.replace("'", "''")
         result = self._powershell(
             f"if (Test-Path -LiteralPath '{escaped}') {{ '1' }} else {{ '0' }}"
@@ -167,15 +185,20 @@ class WslHostAdapter:
 
     @staticmethod
     def _powershell(command: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            ["powershell.exe", "-NoProfile", "-Command", command],
-            capture_output=True,
-            text=True,
-            check=False,
-            stdin=subprocess.DEVNULL,
-            encoding="utf-8",
-            errors="ignore",
-        )
+        args = ["powershell.exe", "-NoProfile", "-Command", command]
+        try:
+            return subprocess.run(
+                args,
+                capture_output=True,
+                text=True,
+                check=False,
+                stdin=subprocess.DEVNULL,
+                encoding="utf-8",
+                errors="ignore",
+                timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return subprocess.CompletedProcess(args, 1, "", str(exc))
 
     @staticmethod
     def _free_port() -> int:

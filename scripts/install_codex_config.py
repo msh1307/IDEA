@@ -88,10 +88,53 @@ def discover_windows_host() -> str:
     return "127.0.0.1"
 
 
+def _mounted_ida_install_root(mount_root: Path = Path("/mnt")) -> str:
+    patterns = (
+        "Program Files/IDA Professional *",
+        "Program Files/IDA Pro *",
+        "Program Files (x86)/IDA Professional *",
+        "Program Files (x86)/IDA Pro *",
+        "IDA Professional *",
+        "IDA Pro *",
+        "Tools/IDA Professional *",
+        "Tools/IDA Pro *",
+    )
+    candidates: list[tuple[tuple[int, ...], str]] = []
+    try:
+        drives = [path for path in mount_root.iterdir() if len(path.name) == 1 and path.name.isalpha()]
+    except OSError:
+        return ""
+    for drive in drives:
+        for pattern in patterns:
+            for path in drive.glob(pattern):
+                if (path / "ida.exe").is_file() and (path / "idat.exe").is_file():
+                    relative = str(path.relative_to(drive)).replace("/", "\\")
+                    version = tuple(int(part) for part in re.findall(r"\d+", path.name))
+                    candidates.append((version, f"{drive.name.upper()}:\\{relative}"))
+    if not candidates:
+        return ""
+    return sorted(candidates, key=lambda item: (item[0], item[1].lower()), reverse=True)[0][1]
+
+
+def ida_install_root_exists(value: str, mount_root: Path = Path("/mnt")) -> bool:
+    match = WINDOWS_DRIVE_RE.match(value.strip())
+    if not match:
+        return False
+    drive = mount_root / match.group("drive").lower()
+    if not drive.is_dir():
+        return False
+    root = drive.joinpath(*[part for part in re.split(r"[\\/]", match.group("rest")) if part])
+    return (root / "ida.exe").is_file() and (root / "idat.exe").is_file()
+
+
 def discover_ida_install_root() -> str:
     env = os.getenv("IDA_INSTALL_ROOT", "").strip()
     if env:
         return env
+
+    mounted = _mounted_ida_install_root()
+    if mounted:
+        return mounted
 
     probe_script = r"""
 $candidates = @(
@@ -151,6 +194,7 @@ def render_env_inline_table(
     windows_temp: str = "",
     artifact_root: str = "",
     replay_root: str = "",
+    windows_user: str = "",
 ) -> str:
     values = [
         f"IDA_MCP_CONNECT_HOST = {_toml_basic_string(host)}",
@@ -165,6 +209,8 @@ def render_env_inline_table(
         values.append(f"IDA_MCP_ARTIFACT_DIR = {_toml_literal_string(_wsl_stage_root(artifact_root))}")
     if replay_root:
         values.append(f"IDA_MCP_REPLAY_DIR = {_toml_literal_string(_wsl_stage_root(replay_root))}")
+    if windows_user:
+        values.append(f"IDA_WINDOWS_USER = {_toml_basic_string(windows_user)}")
     return "{ " + ", ".join(values) + " }"
 
 
@@ -177,6 +223,7 @@ def render_wsl_server_block(
     windows_temp: str = "",
     artifact_root: str = "",
     replay_root: str = "",
+    windows_user: str = "",
 ) -> str:
     return "\n".join(
         [
@@ -184,7 +231,7 @@ def render_wsl_server_block(
             f'command = "{repo_root}/.venv/bin/python"',
             'args = ["-m", "ida_hybrid_manager.server", "--transport", "stdio"]',
             f'cwd = "{repo_root}"',
-            f"env = {render_env_inline_table(host, ida_install_root, stage_root, profile, windows_temp, artifact_root, replay_root)}",
+            f"env = {render_env_inline_table(host, ida_install_root, stage_root, profile, windows_temp, artifact_root, replay_root, windows_user)}",
             "startup_timeout_sec = 90.0",
             "tool_timeout_sec = 120.0",
             "",
@@ -201,6 +248,7 @@ def render_windows_server_block(
     windows_temp: str = "",
     artifact_root: str = "",
     replay_root: str = "",
+    windows_user: str = "",
 ) -> str:
     distro = os.getenv("IDA_WSL_DISTRO", "Ubuntu-24.04").strip() or "Ubuntu-24.04"
     args = [
@@ -221,6 +269,8 @@ def render_windows_server_block(
         args.append(f"IDA_MCP_ARTIFACT_DIR={_wsl_stage_root(artifact_root)}")
     if replay_root:
         args.append(f"IDA_MCP_REPLAY_DIR={_wsl_stage_root(replay_root)}")
+    if windows_user:
+        args.append(f"IDA_WINDOWS_USER={windows_user}")
     args.extend(["./.venv/bin/python", "-m", "ida_hybrid_manager.server", "--transport", "stdio"])
     rendered_args = "[" + ", ".join(_toml_basic_string(arg) for arg in args) + "]"
     return "\n".join(
@@ -326,13 +376,13 @@ def main() -> int:
         )
     else:
         windows_block = render_windows_server_block(
-            repo_root, host, ida_install_root, stage_root, profile, windows_temp, artifact_root, replay_root
+            repo_root, host, ida_install_root, stage_root, profile, windows_temp, artifact_root, replay_root, windows_user
         )
     targets = [
         (
             Path.home() / ".codex" / "config.toml",
             render_wsl_server_block(
-                repo_root, host, ida_install_root, stage_root, profile, windows_temp, artifact_root, replay_root
+                repo_root, host, ida_install_root, stage_root, profile, windows_temp, artifact_root, replay_root, windows_user
             ),
         ),
         (Path(f"/mnt/c/Users/{windows_user}/.codex/config.toml"), windows_block),

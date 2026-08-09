@@ -11,6 +11,12 @@ INSTALLER = REPO_ROOT / "scripts" / "install_windows_fallback.sh"
 
 
 class WindowsFallbackInstallTests(unittest.TestCase):
+    def test_windows_launcher_checks_wsl_interop_before_using_wsl(self) -> None:
+        source = (REPO_ROOT / "scripts" / "run_manager_fallback.ps1").read_text(encoding="utf-8")
+        self.assertIn("function Test-WslWindowsInterop", source)
+        self.assertIn("timeout 3s powershell.exe", source)
+        self.assertIn("($running -contains $Distro) -and (Test-WslWindowsInterop)", source)
+
     def _run(self, fallback: Path, powershell: str) -> subprocess.CompletedProcess[str]:
         stub = fallback.parent / "bin"
         stub.mkdir()

@@ -99,15 +99,19 @@ def _launch_handshake_timeout_sec() -> float:
 
 
 def _powershell_value(command: str) -> str:
-    result = subprocess.run(
-        ["powershell.exe", "-NoProfile", "-Command", command],
-        capture_output=True,
-        text=True,
-        check=False,
-        encoding="utf-8",
-        errors="ignore",
-        stdin=subprocess.DEVNULL,
-    )
+    try:
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-Command", command],
+            capture_output=True,
+            text=True,
+            check=False,
+            encoding="utf-8",
+            errors="ignore",
+            stdin=subprocess.DEVNULL,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
     if result.returncode != 0:
         return ""
     return result.stdout.strip()
@@ -117,6 +121,20 @@ def _windows_username() -> str:
     env = os.getenv("IDA_WINDOWS_USER", "").strip()
     if env:
         return env
+    if not HOST.native_windows:
+        users = Path("/mnt/c/Users")
+        try:
+            candidates = [
+                path.name
+                for path in users.iterdir()
+                if path.is_dir()
+                and (path / "AppData").is_dir()
+                and path.name.lower() not in {"default", "default user", "public", "all users"}
+            ]
+        except OSError:
+            candidates = []
+        if len(candidates) == 1:
+            return candidates[0]
     return _powershell_value("$env:USERNAME") or DEFAULT_WINDOWS_USER
 
 
@@ -124,6 +142,8 @@ def _windows_roaming_appdata() -> str:
     env = os.getenv("IDA_WINDOWS_APPDATA", "").strip()
     if env:
         return env
+    if not HOST.native_windows:
+        return rf"C:\Users\{_windows_username()}\AppData\Roaming"
     return _powershell_value('[Environment]::GetFolderPath("ApplicationData")')
 
 
@@ -131,6 +151,8 @@ def _windows_local_appdata() -> str:
     env = os.getenv("IDA_WINDOWS_LOCALAPPDATA", "").strip()
     if env:
         return env
+    if not HOST.native_windows:
+        return rf"C:\Users\{_windows_username()}\AppData\Local"
     return _powershell_value('[Environment]::GetFolderPath("LocalApplicationData")')
 
 

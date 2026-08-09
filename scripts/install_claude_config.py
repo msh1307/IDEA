@@ -62,6 +62,7 @@ def wsl_entry(settings: dict) -> dict:
             "IDA_WSL_TEMP": _wsl_path(str(settings["temp_root"])),
             "IDA_MCP_ARTIFACT_DIR": _wsl_path(str(settings["artifact_root"])),
             "IDA_MCP_REPLAY_DIR": _wsl_path(str(settings["replay_root"])),
+            "IDA_WINDOWS_USER": str(settings["windows_user"]),
         },
     }
 

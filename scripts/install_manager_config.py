@@ -10,7 +10,11 @@ import re
 import subprocess
 import time
 
-from scripts.install_codex_config import discover_ida_install_root, discover_windows_user
+from scripts.install_codex_config import (
+    discover_ida_install_root,
+    discover_windows_user,
+    ida_install_root_exists,
+)
 
 
 WINDOWS_DRIVE_RE = re.compile(r"^(?P<drive>[a-zA-Z]):[\\/](?P<rest>.*)$")
@@ -133,6 +137,14 @@ def main() -> int:
     if profile not in {"full", "lite"}:
         raise ValueError("profile must be full or lite")
 
+    configured_ida_root = os.getenv("IDA_INSTALL_ROOT", "").strip()
+    stored_ida_root = str(existing.get("ida_install_root") or "").strip()
+    ida_install_root = (
+        configured_ida_root
+        or (stored_ida_root if ida_install_root_exists(stored_ida_root) else "")
+        or discover_ida_install_root()
+    )
+
     payload = {
         "version": 1,
         "windows_root": str(root),
@@ -145,11 +157,7 @@ def main() -> int:
         "wsl_distro": (
             os.getenv("IDA_WSL_DISTRO") or str(existing.get("wsl_distro") or "Ubuntu-24.04")
         ).strip(),
-        "ida_install_root": (
-            os.getenv("IDA_INSTALL_ROOT")
-            or str(existing.get("ida_install_root") or "")
-            or discover_ida_install_root()
-        ).strip(),
+        "ida_install_root": ida_install_root,
         "windows_user": _windows_user(config_wsl, existing),
         "profile": profile,
     }
