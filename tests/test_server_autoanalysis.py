@@ -14,6 +14,15 @@ class DaemonBuildTokenTests(unittest.TestCase):
     def test_build_token_covers_entire_manager_package(self) -> None:
         self.assertIn(Path(server.__file__).resolve().parent, server.DAEMON_BUILD_FILES)
 
+    def test_wsl_manager_url_is_reachable_from_windows(self) -> None:
+        with patch.object(server.HOST, "native_windows", False), patch.object(
+            server, "discover_wsl_host", return_value="172.17.80.238"
+        ), patch.dict("os.environ", {}, clear=False):
+            import os
+
+            os.environ.pop("IDA_MCP_MANAGER_URL", None)
+            self.assertEqual(server.manager_url(), "http://172.17.80.238:18080")
+
 
 def _stale_status() -> dict:
     return {
@@ -48,6 +57,49 @@ def _complete_status() -> dict:
 
 
 class WaitQueuedAutoanalysisTests(unittest.TestCase):
+    def test_failed_launch_cleans_staging_only_after_confirmed_exit(self) -> None:
+        pending = PendingLaunch(
+            launch_token="launch-test",
+            binary_path="sample",
+            idb_path="sample.i64",
+            engine="headless",
+            port=12345,
+            pid=42,
+            metadata={"staged_dir": "/managed/stage"},
+        )
+        launcher = SimpleNamespace(
+            is_managed_headless_process=lambda *_args, **_kwargs: True,
+            terminate_process=lambda _pid: None,
+            cleanup_staged_dir=lambda path: self.assertEqual(path, "/managed/stage"),
+        )
+        registry = SimpleNamespace(pop_pending_launch=lambda token: self.assertEqual(token, "launch-test"))
+        with patch.object(server, "_get_launcher", return_value=launcher), patch.object(
+            server, "_owner_pid_alive", return_value=False
+        ), patch.object(server, "registry", registry):
+            self.assertEqual(server._terminate_pending_launch(pending, step="test"), [])
+
+    def test_failed_launch_preserves_staging_when_exit_check_fails(self) -> None:
+        pending = PendingLaunch(
+            launch_token="launch-test",
+            binary_path="sample",
+            idb_path="sample.i64",
+            engine="headless",
+            port=12345,
+            pid=42,
+            metadata={"staged_dir": "/managed/stage"},
+        )
+        launcher = SimpleNamespace(
+            is_managed_headless_process=lambda *_args, **_kwargs: True,
+            terminate_process=lambda _pid: None,
+            cleanup_staged_dir=lambda _path: self.fail("staging must be preserved"),
+        )
+        registry = SimpleNamespace(pop_pending_launch=lambda _token: self.fail("pending launch must be preserved"))
+        with patch.object(server, "_get_launcher", return_value=launcher), patch.object(
+            server, "_owner_pid_alive", side_effect=RuntimeError("interop unavailable")
+        ), patch.object(server, "registry", registry):
+            errors = server._terminate_pending_launch(pending, step="test")
+        self.assertEqual(errors[0]["step"], "verify_pending_process_exit")
+
     def test_queued_wait_uses_backend_status_over_heartbeat(self) -> None:
         sample_session = SimpleNamespace(
             session_id="sess-queued-test",

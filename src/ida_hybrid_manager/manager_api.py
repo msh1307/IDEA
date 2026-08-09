@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import errno
+import ipaddress
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -10,6 +11,13 @@ from .host import HOST
 from .registry import SessionRegistry
 
 MAX_REQUEST_BYTES = 32 * 1024 * 1024
+
+
+def _is_loopback_address(value: str) -> bool:
+    try:
+        return ipaddress.ip_address(value).is_loopback
+    except ValueError:
+        return False
 
 
 class ManagerApiServer:
@@ -33,7 +41,7 @@ class ManagerApiServer:
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
-    def start(self) -> None:
+    def start(self, *, required: bool = False) -> bool:
         registry = self.registry
         op_dispatcher = self.op_dispatcher
         session_registered_callback = self.session_registered_callback
@@ -111,6 +119,9 @@ class ManagerApiServer:
                         self._json(200, {"ok": True})
                     return
                 if self.path.startswith("/api/ops/") and op_dispatcher is not None:
+                    if not _is_loopback_address(str(self.client_address[0])):
+                        self._json(403, {"ok": False, "error": "operations_require_loopback"})
+                        return
                     op_name = self.path.removeprefix("/api/ops/").strip()
                     if not op_name:
                         self._json(404, {"ok": False, "error": "not_found"})
@@ -133,14 +144,17 @@ class ManagerApiServer:
             # The manager API is only needed for optional plugin-side registration.
             # Headless manager-owned sessions still work without binding this port.
             if exc.errno == errno.EADDRINUSE:
+                if required:
+                    raise
                 self._httpd = None
                 self._thread = None
-                return
+                return False
             raise
         self._httpd.manager_api_version = self.api_version
         self._httpd.manager_build_token = self.build_token
         self._thread = threading.Thread(target=self._httpd.serve_forever, name="ida-hybrid-manager-api", daemon=True)
         self._thread.start()
+        return True
 
     def stop(self) -> None:
         if self._httpd is not None:

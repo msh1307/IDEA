@@ -29,7 +29,7 @@ Claude Desktop while preserving unrelated Claude settings and MCP servers.
 
 ## 2. Windows IDA plugin
 
-Open PowerShell on Windows:
+`install_wsl.sh` installs this bundle automatically when WSL interop is available. To refresh it manually, open PowerShell on Windows:
 
 ```powershell
 cd <repo>\IDEA

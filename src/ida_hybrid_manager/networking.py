@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import socket
 import subprocess
 from urllib.parse import urlsplit, urlunsplit
 
@@ -55,6 +56,27 @@ def candidate_windows_hosts(*, include_loopback: bool = True) -> list[str]:
 def discover_windows_host() -> str:
     candidates = candidate_windows_hosts()
     return candidates[0] if candidates else "127.0.0.1"
+
+
+def discover_wsl_host() -> str:
+    """Return the WSL address that the Windows host can reach."""
+    if HOST.native_windows:
+        return "127.0.0.1"
+    configured = os.getenv("IDA_MCP_WSL_HOST", "").strip()
+    if configured:
+        return configured
+    for windows_host in candidate_windows_hosts(include_loopback=False):
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            probe.connect((windows_host, 9))
+            host = str(probe.getsockname()[0])
+        except OSError:
+            continue
+        finally:
+            probe.close()
+        if host and host != windows_host and host != "127.0.0.1":
+            return host
+    return ""
 
 
 def rewrite_endpoint_url(url: str, host: str) -> str:

@@ -55,14 +55,6 @@ if ($Config) {
 }
 
 $forceWindows = $env:IDA_FORCE_WINDOWS_FALLBACK -match '^(1|true|yes)$'
-if (-not $forceWindows) {
-    try {
-        $health = Invoke-RestMethod -Uri "http://127.0.0.1:18080/healthz" -TimeoutSec 1
-        $forceWindows = $health.host_platform -eq "windows"
-    } catch {
-        $forceWindows = $false
-    }
-}
 $running = @()
 if (-not $forceWindows) {
     try {

@@ -74,6 +74,13 @@ IDA_MANAGER_CONFIG="$CONFIG_WINDOWS" \
   python scripts/install_codex_config.py
 python -m scripts.install_claude_config --config "$CONFIG_WINDOWS"
 
+PLUGIN_INSTALLER="$(wslpath -w "$ROOT/scripts/install_plugin.ps1")"
+if powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PLUGIN_INSTALLER"; then
+  echo "Installed Windows IDA plugin"
+else
+  echo "Windows IDA plugin refresh deferred; rerun install_wsl.sh after WSL interop recovers" >&2
+fi
+
 echo "Installed ida-hybrid-manager into $ROOT/.venv"
 echo "Installed Windows fallback into $WINDOWS_FALLBACK_ROOT"
 echo "Install config: $CONFIG_WINDOWS"

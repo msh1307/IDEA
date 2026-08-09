@@ -275,7 +275,10 @@ class ManagerBridge:
             seen.add(candidate)
             urls.append(candidate)
 
-        add(_config_str("manager_url", DEFAULT_MANAGER_URL))
+        configured = _config_str("manager_url", "")
+        if configured:
+            add(configured)
+            return urls
         add(DEFAULT_MANAGER_URL)
         add("http://localhost:18080")
         return urls or [DEFAULT_MANAGER_URL]

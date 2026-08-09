@@ -77,7 +77,13 @@ class IDEA(idaapi.plugin_t):
             return
         base_port = self._config_int("port", IDEA.PORT)
         self.port = self._pick_listen_port(self.HOST, base_port)
-        self.runtime.start(self.HOST, self.port, background=True, engine="gui")
+        self.runtime.start(
+            self.HOST,
+            self.port,
+            background=True,
+            engine=os.getenv("IDEA_IDA_ENGINE", "gui"),
+            launch_token=os.getenv("IDEA_IDA_LAUNCH_TOKEN") or None,
+        )
         print(f"[IDEA] Server ready on http://{self.HOST}:{self.port} ({reason})")
 
     def _notify_handler(self, code, old=0):

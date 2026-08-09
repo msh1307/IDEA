@@ -680,6 +680,8 @@ class IdaLauncher:
                 "IDEA_IDA_AUTO_START": "0",
                 "IDEA_IDA_PORT": str(port),
                 "IDEA_IDA_ENGINE": "headless",
+                "IDEA_IDA_LAUNCH_TOKEN": launch_token,
+                "IDEA_IDA_MANAGER_URL": manager_url,
                 "IDEA_IDA_REGISTER_WITH_MANAGER": "1",
                 "IDEA_IDA_ENDPOINT_HOST": endpoint_host,
                 "IDEA_IDA_SYNC_MODE": "execute_sync" if use_gui_hidden else "queue",
@@ -851,6 +853,7 @@ class IdaLauncher:
         self,
         binary_path: str,
         *,
+        manager_url: str = "",
         allow_existing_idb: bool = True,
         processor: str | None = None,
         compiler: str | None = None,
@@ -873,7 +876,17 @@ class IdaLauncher:
                 args.append(f"-S{self._write_architecture_script(launch_token, architecture)}")
             args.append(binary_windows)
             metadata["architecture"] = _architecture_metadata(architecture)
-            pid = self._start_process(self.ida_gui, args, hidden=False)
+            pid = self._start_process(
+                self.ida_gui,
+                args,
+                hidden=False,
+                env={
+                    "IDEA_IDA_ENGINE": "gui",
+                    "IDEA_IDA_LAUNCH_TOKEN": launch_token,
+                    "IDEA_IDA_MANAGER_URL": manager_url,
+                    "IDEA_IDA_REGISTER_WITH_MANAGER": "1",
+                },
+            )
             return PendingLaunch(
                 launch_token=launch_token,
                 binary_path=display_path,
@@ -891,6 +904,7 @@ class IdaLauncher:
         self,
         idb_path: str,
         *,
+        manager_url: str = "",
         processor: str | None = None,
         compiler: str | None = None,
         bitness: int | None = None,
@@ -912,7 +926,17 @@ class IdaLauncher:
                 args.append(f"-S{self._write_architecture_script(launch_token, architecture)}")
             args.append(idb_windows)
             metadata["architecture"] = _architecture_metadata(architecture)
-            pid = self._start_process(self.ida_gui, args, hidden=False)
+            pid = self._start_process(
+                self.ida_gui,
+                args,
+                hidden=False,
+                env={
+                    "IDEA_IDA_ENGINE": "gui",
+                    "IDEA_IDA_LAUNCH_TOKEN": launch_token,
+                    "IDEA_IDA_MANAGER_URL": manager_url,
+                    "IDEA_IDA_REGISTER_WITH_MANAGER": "1",
+                },
+            )
             return PendingLaunch(
                 launch_token=launch_token,
                 binary_path=display_path,

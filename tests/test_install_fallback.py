@@ -17,6 +17,10 @@ class WindowsFallbackInstallTests(unittest.TestCase):
         self.assertIn("timeout 3s powershell.exe", source)
         self.assertIn("($running -contains $Distro) -and (Test-WslWindowsInterop)", source)
 
+    def test_recovered_wsl_is_not_pinned_to_old_windows_daemon(self) -> None:
+        source = (REPO_ROOT / "scripts" / "run_manager_fallback.ps1").read_text(encoding="utf-8")
+        self.assertNotIn('$health.host_platform -eq "windows"', source)
+
     def _run(self, fallback: Path, powershell: str) -> subprocess.CompletedProcess[str]:
         stub = fallback.parent / "bin"
         stub.mkdir()

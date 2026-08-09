@@ -128,6 +128,21 @@ class StageRootTests(unittest.TestCase):
         self.assertEqual(pid, 1234)
         self.assertTrue(wrapper.terminated)
 
+    def test_gui_launch_routes_registration_to_explicit_manager(self) -> None:
+        launcher = IdaLauncher.__new__(IdaLauncher)
+        launcher.ida_gui = r"C:\IDA\ida.exe"
+        with patch.object(
+            launcher,
+            "_prepare_binary_path",
+            return_value=(r"E:\sample.exe", "sample.exe", {}),
+        ), patch.object(launcher, "_start_process", return_value=1234) as start:
+            pending = launcher.launch_gui("sample.exe", manager_url="http://172.17.80.238:18080")
+
+        self.assertEqual(pending.pid, 1234)
+        env = start.call_args.kwargs["env"]
+        self.assertEqual(env["IDEA_IDA_MANAGER_URL"], "http://172.17.80.238:18080")
+        self.assertEqual(env["IDEA_IDA_LAUNCH_TOKEN"], pending.launch_token)
+
 
 if __name__ == "__main__":
     unittest.main()

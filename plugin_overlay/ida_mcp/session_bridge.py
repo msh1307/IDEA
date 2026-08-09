@@ -134,7 +134,10 @@ class SessionBridge:
             seen.add(url)
             urls.append(url)
 
-        add(_config_str("manager_url", DEFAULT_MANAGER_URL))
+        configured = _config_str("manager_url", "")
+        if configured:
+            add(configured)
+            return urls
         add(DEFAULT_MANAGER_URL)
         add("http://localhost:18080")
 

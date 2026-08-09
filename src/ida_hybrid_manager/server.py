@@ -37,12 +37,14 @@ from .host import HOST
 from .launch import IdaLauncher
 from .manager_api import ManagerApiServer
 from .models import PendingLaunch, utc_now
+from .networking import discover_wsl_host
 from .pathing import normalize_path
 from .registry import SessionRegistry
 from .replay import replay_snapshot
 
 
 DAEMON_HOST = "127.0.0.1"
+DAEMON_BIND_HOST = "127.0.0.1" if HOST.native_windows else "0.0.0.0"
 DAEMON_PORT = 18080
 DAEMON_API_VERSION = 5
 DAEMON_URL = f"http://{DAEMON_HOST}:{DAEMON_PORT}"
@@ -857,7 +859,15 @@ async def _run_stdio_server() -> None:
 
 
 def manager_url() -> str:
-    return DAEMON_URL
+    configured = os.getenv("IDA_MCP_MANAGER_URL", "").strip().rstrip("/")
+    if configured:
+        return configured
+    if HOST.native_windows:
+        return DAEMON_URL
+    host = discover_wsl_host()
+    if not host:
+        raise RuntimeError("Unable to determine the WSL address reachable from Windows")
+    return f"http://{host}:{DAEMON_PORT}"
 
 
 def _serialize_sessions(records) -> list[dict[str, Any]]:
@@ -1856,23 +1866,33 @@ def _terminate_pending_launch(pending: PendingLaunch | None, *, step: str) -> li
             # be treated as a terminated child or silently orphaned launch.
             errors.append({"step": step, "error": "launch pid unknown; pending launch retained for late session registration"})
             return errors
-        terminated = _terminate_managed_pid(
+        _terminate_managed_pid(
             pending.pid,
             launch_token=str(pending.launch_token or ""),
             errors=errors,
             step=step,
         )
         still_alive = False
+        exit_confirmed = False
         if pending.pid is not None:
             try:
                 still_alive = _owner_pid_alive(pending.pid)
+                exit_confirmed = not still_alive
             except Exception as exc:
                 errors.append({"step": "verify_pending_process_exit", "pid": pending.pid, "error": str(exc)})
         # A launch that never registered a session should be removed once its
         # process is gone. Keep it in the registry when termination is
         # ambiguous so a later cleanup can still recover the owner PID.
-        if terminated or not still_alive:
+        if exit_confirmed:
             registry.pop_pending_launch(str(pending.launch_token or ""))
+            staged_dir = str(pending.metadata.get("staged_dir") or "")
+            if staged_dir:
+                try:
+                    _get_launcher().cleanup_staged_dir(staged_dir)
+                except Exception as exc:
+                    errors.append({"step": "cleanup_pending_staged_dir", "error": str(exc)})
+        elif still_alive:
+            errors.append({"step": "verify_pending_process_exit", "pid": pending.pid, "error": "process is still alive"})
     return errors
 
 
@@ -3323,6 +3343,7 @@ def _local_open_binary(
             try:
                 pending = launcher.launch_gui(
                     path,
+                    manager_url=manager_url(),
                     allow_existing_idb=not remove_previous_idb and not architecture_requested,
                     processor=processor,
                     compiler=compiler,
@@ -3681,6 +3702,7 @@ def _local_load_idb(
             try:
                 pending = launcher.launch_gui_idb(
                     path,
+                    manager_url=manager_url(),
                     processor=processor,
                     compiler=compiler,
                     bitness=bitness,
@@ -6272,14 +6294,14 @@ def _run_daemon() -> None:
     maintenance_thread.start()
     manager_api = ManagerApiServer(
         registry=registry,
-        host=DAEMON_HOST,
+        host=DAEMON_BIND_HOST,
         port=DAEMON_PORT,
         api_version=DAEMON_API_VERSION,
         build_token=DAEMON_BUILD_TOKEN,
         op_dispatcher=_dispatch_operation,
         session_registered_callback=_on_session_registered,
     )
-    manager_api.start()
+    manager_api.start(required=True)
     try:
         while True:
             time.sleep(3600)
@@ -6325,7 +6347,7 @@ def main() -> None:
     _apply_mcp_profile(args.profile)
     manager_api = ManagerApiServer(
         registry=registry,
-        host=DAEMON_HOST,
+        host=DAEMON_BIND_HOST,
         port=DAEMON_PORT,
         api_version=DAEMON_API_VERSION,
         build_token=DAEMON_BUILD_TOKEN,
