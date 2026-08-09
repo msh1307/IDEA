@@ -1,6 +1,7 @@
 import os
 import io
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -131,6 +132,7 @@ class StageRootTests(unittest.TestCase):
     def test_gui_launch_routes_registration_to_explicit_manager(self) -> None:
         launcher = IdaLauncher.__new__(IdaLauncher)
         launcher.ida_gui = r"C:\IDA\ida.exe"
+        launcher.manager_url_path = Path("/mnt/e/manager-url.txt")
         with patch.object(
             launcher,
             "_prepare_binary_path",
@@ -141,7 +143,33 @@ class StageRootTests(unittest.TestCase):
         self.assertEqual(pending.pid, 1234)
         env = start.call_args.kwargs["env"]
         self.assertEqual(env["IDEA_IDA_MANAGER_URL"], "http://172.17.80.238:18080")
+        self.assertEqual(env["IDEA_IDA_MANAGER_URL_FILE"], r"E:\manager-url.txt")
         self.assertEqual(env["IDEA_IDA_LAUNCH_TOKEN"], pending.launch_token)
+
+    def test_manager_url_is_published_atomically(self) -> None:
+        launcher = IdaLauncher.__new__(IdaLauncher)
+        with tempfile.TemporaryDirectory() as root, patch(
+            "ida_hybrid_manager.launch.to_windows_path", side_effect=lambda path: path
+        ):
+            launcher.manager_url_path = Path(root) / "manager-url.txt"
+            published = launcher.publish_manager_url("http://172.17.80.238:18080/")
+            self.assertEqual(published, str(launcher.manager_url_path))
+            self.assertEqual(launcher.manager_url_path.read_text(encoding="utf-8"), "http://172.17.80.238:18080\n")
+            self.assertFalse(launcher.manager_url_path.with_suffix(".tmp").exists())
+
+    def test_process_probe_does_not_treat_interop_failure_as_exit(self) -> None:
+        launcher = IdaLauncher.__new__(IdaLauncher)
+        failure = subprocess.CompletedProcess(["powershell.exe"], 1, "", "interop unavailable")
+        with patch.object(launcher, "_powershell", return_value=failure):
+            with self.assertRaisesRegex(RuntimeError, "interop unavailable"):
+                launcher.is_process_alive(42)
+
+    def test_process_probe_rejects_missing_state(self) -> None:
+        launcher = IdaLauncher.__new__(IdaLauncher)
+        invalid = subprocess.CompletedProcess(["powershell.exe"], 0, "", "")
+        with patch.object(launcher, "_powershell", return_value=invalid):
+            with self.assertRaisesRegex(RuntimeError, "invalid process state"):
+                launcher.is_process_alive(42)
 
 
 if __name__ == "__main__":

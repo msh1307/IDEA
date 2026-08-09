@@ -20,14 +20,20 @@ WINDOWS_DRIVE_PREFIX_RE = re.compile(r"^[a-zA-Z]:")
 def _run(command: list[str]) -> str:
     attempts = 3 if command[0].lower().endswith(".exe") else 1
     for _attempt in range(attempts):
-        result = subprocess.run(
-            command,
-            capture_output=True,
-            text=True,
-            check=False,
-            encoding="utf-8",
-            errors="ignore",
-        )
+        try:
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                check=False,
+                encoding="utf-8",
+                errors="ignore",
+                timeout=5 if command[0].lower().endswith(".exe") else None,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            result = None
+        if result is None:
+            continue
         if result.returncode == 0:
             return result.stdout.strip()
         if _attempt < 2:
@@ -127,6 +133,20 @@ def ida_install_root_exists(value: str, mount_root: Path = Path("/mnt")) -> bool
     return (root / "ida.exe").is_file() and (root / "idat.exe").is_file()
 
 
+def _mounted_windows_user(users_root: Path = Path("/mnt/c/Users")) -> str:
+    try:
+        candidates = [
+            path.name
+            for path in users_root.iterdir()
+            if path.is_dir()
+            and (path / "AppData" / "Local").is_dir()
+            and path.name.lower() not in {"default", "default user", "public", "all users"}
+        ]
+    except OSError:
+        return ""
+    return candidates[0] if len(candidates) == 1 else ""
+
+
 def discover_ida_install_root() -> str:
     env = os.getenv("IDA_INSTALL_ROOT", "").strip()
     if env:
@@ -173,6 +193,10 @@ def discover_windows_user() -> str:
     env = os.getenv("IDA_WINDOWS_USER", "").strip()
     if env:
         return env
+
+    mounted = _mounted_windows_user()
+    if mounted:
+        return mounted
 
     for command in (
         ["powershell.exe", "-NoProfile", "-Command", "$env:USERNAME"],

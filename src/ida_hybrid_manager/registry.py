@@ -130,7 +130,9 @@ class SessionRegistry:
                 record.capabilities = list(session_data.get("capabilities", []))
                 record.endpoint = endpoint
                 record.owner_pid = session_data.get("owner_pid", record.owner_pid)
-                record.metadata = metadata
+                preserved_metadata = dict(record.metadata)
+                preserved_metadata.update(metadata)
+                record.metadata = preserved_metadata
             record.metadata.pop("unregister_reason", None)
             record.last_seen = utc_now()
             self._link_pending_launch(record)

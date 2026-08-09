@@ -51,7 +51,6 @@ class IdeaIdaRuntime:
         else:
             self.bridge.update_endpoint(host, port, engine=engine, launch_token=launch_token)
         self.bridge.start()
-        self.bridge.request_refresh("server_started")
         if not background:
             try:
                 while self.running:

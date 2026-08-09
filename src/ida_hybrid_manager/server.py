@@ -1917,7 +1917,14 @@ def _terminate_session_owner_if_managed(record, *, step: str) -> list[dict[str, 
 
 def _unregister_managed_session(record, reason: str, *, step: str) -> bool:
     errors = _terminate_session_owner_if_managed(record, step=step)
-    if record.owner_pid is not None and _owner_pid_alive(record.owner_pid):
+    owner_alive = False
+    if record.owner_pid is not None:
+        try:
+            owner_alive = _owner_pid_alive(record.owner_pid)
+        except Exception as exc:
+            errors.append({"step": "verify_owner_process_exit", "pid": record.owner_pid, "error": str(exc)})
+            owner_alive = True
+    if owner_alive:
         registry.update_managed_session(
             record.session_id,
             metadata={
@@ -1949,10 +1956,22 @@ def _sweep_unreachable_sessions(probe_timeout_sec: float = 1.0, max_failures: in
             continue
         if record.status not in {"ready", "busy", "starting"}:
             continue
-        if record.owner_pid is not None and not _owner_pid_alive(record.owner_pid):
-            registry.unregister(record.session_id, "owner_pid_exited")
-            _client_clear_session_references(record.session_id)
-            continue
+        if record.owner_pid is not None:
+            try:
+                owner_alive = _owner_pid_alive(record.owner_pid)
+            except Exception as exc:
+                registry.update_managed_session(
+                    record.session_id,
+                    metadata={
+                        "last_owner_probe_failed_at": utc_now().isoformat(),
+                        "last_owner_probe_error": str(exc),
+                    },
+                )
+                continue
+            if not owner_alive:
+                registry.unregister(record.session_id, "owner_pid_exited")
+                _client_clear_session_references(record.session_id)
+                continue
         if _backend_ready(record, timeout_sec=probe_timeout_sec):
             if int(record.metadata.get("backend_probe_failures", 0)) > 0:
                 registry.update_managed_session(
@@ -3008,40 +3027,6 @@ def _terminate_local_process(pid: int) -> None:
     HOST.terminate_local_process(pid)
 
 
-def _cleanup_incompatible_daemon_sessions() -> bool:
-    all_closed = True
-    try:
-        result = _daemon_request_sync_once("list_alive_sessions", {}, timeout_sec=10.0, retry_unknown_client=False)
-    except Exception as exc:
-        _daemon_debug(f"incompatible daemon session listing failed before replacement: {exc!r}")
-        return False
-    sessions = result.get("sessions") if isinstance(result, dict) else []
-    if not isinstance(sessions, list):
-        return False
-    for session in sessions:
-        if not isinstance(session, dict):
-            continue
-        if session.get("engine") != "headless" or not session.get("closable") or session.get("status") == "dead":
-            continue
-        session_id = str(session.get("session_id") or "").strip()
-        if not session_id:
-            continue
-        try:
-            close_result = _daemon_request_sync_once(
-                "close_session",
-                {"session_id": session_id, "save": True, "force": True},
-                timeout_sec=max(60.0, SAVE_BACKEND_TIMEOUT_SEC + 30.0),
-                retry_unknown_client=False,
-            )
-            _daemon_debug(f"incompatible daemon pre-replacement close session_id={session_id} result={close_result}")
-            if not isinstance(close_result, dict) or not close_result.get("ok") or close_result.get("cleanup_errors"):
-                all_closed = False
-        except Exception as exc:
-            _daemon_debug(f"incompatible daemon pre-replacement close failed session_id={session_id}: {exc!r}")
-            all_closed = False
-    return all_closed
-
-
 def _replace_incompatible_daemon() -> None:
     pid = _listener_pid_for_port(DAEMON_PORT)
     if pid is None:
@@ -3049,8 +3034,10 @@ def _replace_incompatible_daemon() -> None:
     cmdline = _process_command(pid)
     if "ida_hybrid_manager.server" not in cmdline:
         raise RuntimeError(f"Port {DAEMON_PORT} is occupied by another process: {cmdline or pid}")
-    if not _cleanup_incompatible_daemon_sessions():
-        raise RuntimeError("Existing daemon sessions could not be closed safely; refusing to replace the daemon")
+    # IDA processes are independent Windows owners.  Their bridges retain the
+    # session_id and re-register after the replacement listener comes up, so
+    # closing them here would turn a manager update into destructive session
+    # churn and could discard in-progress analysis.
     _terminate_local_process(pid)
 
 
@@ -3978,22 +3965,26 @@ def _terminate_session_record(
             errors.append({"step": "terminate_process", "pid": pid, "error": str(exc)})
 
     remaining_pids: list[int] = []
+    unconfirmed_pids: list[int] = []
     for pid in kill_pids:
         try:
             if launcher.is_process_alive(pid):
                 remaining_pids.append(pid)
         except Exception as exc:
+            unconfirmed_pids.append(pid)
             errors.append({"step": "verify_process_exit", "pid": pid, "error": str(exc)})
-    if remaining_pids:
+    if remaining_pids or unconfirmed_pids:
         cleanup["remaining_pids"] = remaining_pids
-        errors.append({"step": "process_still_alive", "pids": remaining_pids})
+        cleanup["unconfirmed_pids"] = unconfirmed_pids
+        if remaining_pids:
+            errors.append({"step": "process_still_alive", "pids": remaining_pids})
         # Never discard the registry record or staged files while an owner is
         # still alive.  A failed/ambiguous kill must remain recoverable after a
         # WSL or daemon restart instead of becoming an orphaned IDA process.
         registry.cancel_close(record.session_id)
         return {
             "ok": False,
-            "error": "close_process_still_alive",
+            "error": "close_process_state_unknown" if unconfirmed_pids else "close_process_still_alive",
             "session_id": record.session_id,
             "cleanup": cleanup,
             "cleanup_errors": errors,
@@ -6302,6 +6293,10 @@ def _run_daemon() -> None:
         session_registered_callback=_on_session_registered,
     )
     manager_api.start(required=True)
+    try:
+        _get_launcher().publish_manager_url(manager_url())
+    except Exception as exc:
+        _daemon_debug(f"manager URL publish failed: {exc!r}")
     try:
         while True:
             time.sleep(3600)

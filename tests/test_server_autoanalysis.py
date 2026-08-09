@@ -23,6 +23,15 @@ class DaemonBuildTokenTests(unittest.TestCase):
             os.environ.pop("IDA_MCP_MANAGER_URL", None)
             self.assertEqual(server.manager_url(), "http://172.17.80.238:18080")
 
+    def test_daemon_replacement_does_not_close_ida_sessions(self) -> None:
+        with patch.object(server, "_listener_pid_for_port", return_value=42), patch.object(
+            server, "_process_command", return_value="python -m ida_hybrid_manager.server --transport daemon"
+        ), patch.object(server, "_terminate_local_process") as terminate, patch.object(
+            server, "_daemon_request_sync_once", side_effect=AssertionError("IDA sessions must not be closed")
+        ):
+            server._replace_incompatible_daemon()
+        terminate.assert_called_once_with(42)
+
 
 def _stale_status() -> dict:
     return {
@@ -57,6 +66,56 @@ def _complete_status() -> dict:
 
 
 class WaitQueuedAutoanalysisTests(unittest.TestCase):
+    def test_sweep_preserves_session_when_owner_probe_is_unknown(self) -> None:
+        registry = SessionRegistry()
+        record = registry.register_managed_session(
+            engine="headless",
+            display_name="sample",
+            binary_path="sample",
+            idb_path="sample.i64",
+            owner_pid=42,
+            endpoint_url="http://127.0.0.1:12345",
+        )
+        registry.update_managed_session(record.session_id, status="ready")
+        with patch.object(server, "registry", registry), patch.object(
+            server, "_owner_pid_alive", side_effect=RuntimeError("interop unavailable")
+        ), patch.object(server, "_backend_ready", side_effect=AssertionError("backend probe should be skipped")):
+            server._sweep_unreachable_sessions()
+
+        preserved = registry.get_session(record.session_id)
+        self.assertIsNotNone(preserved)
+        self.assertEqual(preserved.status, "ready")
+        self.assertEqual(preserved.metadata["last_owner_probe_error"], "interop unavailable")
+
+    def test_close_preserves_session_and_staging_when_exit_is_unknown(self) -> None:
+        registry = SessionRegistry()
+        record = registry.register_managed_session(
+            engine="headless",
+            display_name="sample",
+            binary_path="sample",
+            idb_path="sample.i64",
+            owner_pid=42,
+            endpoint_url="http://127.0.0.1:12345",
+            metadata={"launch_token": "launch-test", "staged_dir": "/managed/stage"},
+        )
+        registry.update_managed_session(record.session_id, status="ready")
+        closable, error = registry.begin_close(record.session_id, force=True)
+        self.assertIsNone(error)
+        launcher = SimpleNamespace(
+            lookup_listener_pid=lambda _url: None,
+            is_managed_headless_process=lambda *_args, **_kwargs: True,
+            terminate_process=lambda _pid: (_ for _ in ()).throw(RuntimeError("interop unavailable")),
+            is_process_alive=lambda _pid: (_ for _ in ()).throw(RuntimeError("interop unavailable")),
+            cleanup_staged_dir=lambda _path: self.fail("staging must be preserved"),
+        )
+        with patch.object(server, "registry", registry), patch.object(server, "_get_launcher", return_value=launcher):
+            result = server._terminate_session_record(closable, save=False, reason="test")
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"], "close_process_state_unknown")
+        self.assertEqual(result["cleanup"]["unconfirmed_pids"], [42])
+        self.assertIsNotNone(registry.get_session(record.session_id))
+
     def test_failed_launch_cleans_staging_only_after_confirmed_exit(self) -> None:
         pending = PendingLaunch(
             launch_token="launch-test",

@@ -283,6 +283,19 @@ class ManagerBridge:
         add("http://localhost:18080")
         return urls or [DEFAULT_MANAGER_URL]
 
+    def _refresh_published_manager_url(self) -> None:
+        path = os.getenv("IDEA_IDA_MANAGER_URL_FILE", "").strip()
+        if not path:
+            return
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                url = handle.read().strip().rstrip("/")
+        except OSError:
+            return
+        if url.startswith(("http://", "https://")) and url not in self._manager_urls:
+            self._manager_urls = [url]
+            self._manager_url = url
+
     @idasync
     def _refresh_config(self) -> None:
         self._manager_urls = self._discover_manager_urls()
@@ -313,12 +326,11 @@ class ManagerBridge:
         if not self.enabled or self._thread is not None:
             return
         self._stop.clear()
-        self._refresh.set()
+        self._refresh.clear()
+        if not self._send_register():
+            self._refresh.set()
         self._thread = threading.Thread(target=self._run, name="idea-ida-bridge", daemon=True)
         self._thread.start()
-        # Headless/bootstrap mode proved unreliable when the first registration
-        # depended on the background thread scheduling. Send one register now.
-        self._send_register()
 
     def request_refresh(self, reason: str = "") -> None:
         if reason:
@@ -334,6 +346,7 @@ class ManagerBridge:
             self._thread = None
 
     def _post_json(self, path: str, payload: dict) -> dict | None:
+        self._refresh_published_manager_url()
         data = json.dumps(payload).encode("utf-8")
         for base_url in self._manager_urls:
             print(f"[IDEA] bridge POST {base_url}{path}")
@@ -386,7 +399,6 @@ class ManagerBridge:
             return True
         if response and response.get("error") == "unknown_session":
             print("[IDEA] bridge heartbeat lost session, re-registering")
-            self.session_id = None
             return self._send_register()
         return False
 
@@ -398,7 +410,7 @@ class ManagerBridge:
         return bool(response and response.get("ok"))
 
     def _run(self) -> None:
-        next_heartbeat = 0.0
+        next_heartbeat = time.monotonic() + self.heartbeat_interval_sec
         while not self._stop.is_set():
             if self._refresh.is_set():
                 self._refresh.clear()

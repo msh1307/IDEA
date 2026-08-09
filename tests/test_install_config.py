@@ -1,19 +1,42 @@
 import tempfile
 import unittest
 from pathlib import Path
+from subprocess import TimeoutExpired
+from unittest.mock import patch
 
 from scripts.install_codex_config import (
     _mounted_ida_install_root,
+    _mounted_windows_user,
+    _run as run_optional,
     ida_install_root_exists,
     render_env_inline_table,
     render_windows_fallback_block,
     render_windows_server_block,
     render_wsl_server_block,
 )
-from scripts.install_manager_config import _windows_path, _windows_user, _wsl_path
+from scripts.install_manager_config import _run as run_required, _windows_path, _windows_user, _wsl_path
 
 
 class InstallConfigTests(unittest.TestCase):
+    def test_windows_user_is_discovered_from_mounted_profile(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            local = Path(root) / "msh" / "AppData" / "Local"
+            local.mkdir(parents=True)
+            self.assertEqual(_mounted_windows_user(Path(root)), "msh")
+
+    def test_optional_windows_probe_is_bounded(self) -> None:
+        with patch("scripts.install_codex_config.subprocess.run", side_effect=TimeoutExpired("powershell.exe", 5)), patch(
+            "scripts.install_codex_config.time.sleep"
+        ):
+            self.assertEqual(run_optional(["powershell.exe"]), "")
+
+    def test_required_windows_probe_reports_timeout(self) -> None:
+        with patch("scripts.install_manager_config.subprocess.run", side_effect=TimeoutExpired("powershell.exe", 5)), patch(
+            "scripts.install_manager_config.time.sleep"
+        ):
+            with self.assertRaisesRegex(RuntimeError, "timed out"):
+                run_required(["powershell.exe"])
+
     def test_ida_root_is_discovered_from_mounted_windows_drives(self) -> None:
         with tempfile.TemporaryDirectory() as root:
             install = Path(root) / "e" / "Tools" / "IDA Professional 9.3"

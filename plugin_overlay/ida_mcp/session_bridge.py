@@ -157,6 +157,19 @@ class SessionBridge:
 
         return urls or [DEFAULT_MANAGER_URL]
 
+    def _refresh_published_manager_url(self):
+        path = os.getenv("IDEA_IDA_MANAGER_URL_FILE", "").strip()
+        if not path:
+            return
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                url = handle.read().strip().rstrip("/")
+        except OSError:
+            return
+        if url.startswith(("http://", "https://")) and url not in self._manager_urls:
+            self._manager_urls = [url]
+            self._manager_url = url
+
     @idasync
     def _refresh_config(self):
         self._manager_urls = self._discover_manager_urls()
@@ -208,6 +221,7 @@ class SessionBridge:
             self._thread = None
 
     def _post_json(self, path: str, payload: dict) -> dict | None:
+        self._refresh_published_manager_url()
         data = json.dumps(payload).encode("utf-8")
         for base_url in self._manager_urls:
             url = f"{base_url}{path}"
@@ -267,7 +281,6 @@ class SessionBridge:
             return True
         if response and response.get("error") == "unknown_session":
             print("[MCP] Session bridge heartbeat rejected; re-registering session")
-            self.session_id = None
             return self._send_register()
         return False
 

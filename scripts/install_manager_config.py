@@ -24,20 +24,30 @@ WSL_DRIVE_RE = re.compile(r"^/mnt/(?P<drive>[a-zA-Z])(?:/(?P<rest>.*))?$")
 def _run(command: list[str]) -> str:
     result = None
     for _attempt in range(3):
-        result = subprocess.run(
-            command,
-            capture_output=True,
-            text=True,
-            check=False,
-            encoding="utf-8",
-            errors="ignore",
-        )
+        try:
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                check=False,
+                encoding="utf-8",
+                errors="ignore",
+                timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            result = None
+            last_error = str(exc)
+        else:
+            last_error = result.stderr.strip() or result.stdout.strip()
+        if result is None:
+            if _attempt < 2:
+                time.sleep(1)
+            continue
         if result.returncode == 0:
             return result.stdout.strip()
         if _attempt < 2:
             time.sleep(1)
-    assert result is not None
-    raise RuntimeError(result.stderr.strip() or result.stdout.strip() or f"failed: {command[0]}")
+    raise RuntimeError(last_error or f"failed: {command[0]}")
 
 
 def _windows_path(value: str) -> str:
@@ -93,6 +103,12 @@ def _config_paths(repo_root: Path) -> tuple[Path, str]:
         if selected is None:
             raise ValueError("multiple install configs found; set IDA_MANAGER_CONFIG")
         return selected, _windows_path(str(selected))
+
+    windows_user = discover_windows_user()
+    mounted_local_appdata = Path(f"/mnt/c/Users/{windows_user}/AppData/Local")
+    if windows_user != "USER" and mounted_local_appdata.is_dir():
+        windows = rf"C:\Users\{windows_user}\AppData\Local\ida-hybrid-manager\config.json"
+        return Path(_wsl_path(windows)), windows
 
     local_appdata = _run(
         ["powershell.exe", "-NoProfile", "-Command", '[Environment]::GetFolderPath("LocalApplicationData")']

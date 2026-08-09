@@ -207,11 +207,21 @@ class IdaLauncher:
         self.plugin_root = _default_plugin_root()
         self.temp_root = Path(_default_temp_root(_default_windows_temp()))
         self.temp_root.mkdir(parents=True, exist_ok=True)
+        self.manager_url_path = self.temp_root / "manager-url.txt"
         self.stage_root = _default_stage_root(self.temp_root)
         self.stage_root.mkdir(parents=True, exist_ok=True)
         self.overlay_root = self.temp_root / "overlay"
         self.overlay_root.mkdir(parents=True, exist_ok=True)
         self.cleanup_stale_temp()
+
+    def publish_manager_url(self, url: str) -> str:
+        value = url.strip().rstrip("/")
+        if not value.startswith(("http://", "https://")):
+            raise ValueError(f"invalid manager URL: {url!r}")
+        temp = self.manager_url_path.with_suffix(".tmp")
+        temp.write_text(value + "\n", encoding="utf-8")
+        os.replace(temp, self.manager_url_path)
+        return to_windows_path(str(self.manager_url_path))
 
     def _stage_roots(self) -> list[Path]:
         roots = [self.stage_root, self.temp_root / "staged"]
@@ -305,14 +315,18 @@ class IdaLauncher:
         return {"removed_files": removed_files, "removed_dirs": removed_dirs, "errors": errors}
 
     def _powershell(self, command: str, *, timeout_sec: float | None = None) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            ["powershell.exe", "-NoProfile", "-Command", command],
-            capture_output=True,
-            text=True,
-            check=False,
-            stdin=subprocess.DEVNULL,
-            timeout=timeout_sec,
-        )
+        args = ["powershell.exe", "-NoProfile", "-Command", command]
+        try:
+            return subprocess.run(
+                args,
+                capture_output=True,
+                text=True,
+                check=False,
+                stdin=subprocess.DEVNULL,
+                timeout=5.0 if timeout_sec is None else timeout_sec,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return subprocess.CompletedProcess(args, 1, "", str(exc))
 
     def _reserve_headless_port(self) -> int:
         return HOST.reserve_windows_port()
@@ -682,6 +696,7 @@ class IdaLauncher:
                 "IDEA_IDA_ENGINE": "headless",
                 "IDEA_IDA_LAUNCH_TOKEN": launch_token,
                 "IDEA_IDA_MANAGER_URL": manager_url,
+                "IDEA_IDA_MANAGER_URL_FILE": to_windows_path(str(self.manager_url_path)),
                 "IDEA_IDA_REGISTER_WITH_MANAGER": "1",
                 "IDEA_IDA_ENDPOINT_HOST": endpoint_host,
                 "IDEA_IDA_SYNC_MODE": "execute_sync" if use_gui_hidden else "queue",
@@ -884,6 +899,7 @@ class IdaLauncher:
                     "IDEA_IDA_ENGINE": "gui",
                     "IDEA_IDA_LAUNCH_TOKEN": launch_token,
                     "IDEA_IDA_MANAGER_URL": manager_url,
+                    "IDEA_IDA_MANAGER_URL_FILE": to_windows_path(str(self.manager_url_path)),
                     "IDEA_IDA_REGISTER_WITH_MANAGER": "1",
                 },
             )
@@ -934,6 +950,7 @@ class IdaLauncher:
                     "IDEA_IDA_ENGINE": "gui",
                     "IDEA_IDA_LAUNCH_TOKEN": launch_token,
                     "IDEA_IDA_MANAGER_URL": manager_url,
+                    "IDEA_IDA_MANAGER_URL_FILE": to_windows_path(str(self.manager_url_path)),
                     "IDEA_IDA_REGISTER_WITH_MANAGER": "1",
                 },
             )
@@ -951,20 +968,10 @@ class IdaLauncher:
             raise
 
     def terminate_process(self, pid: int) -> None:
-        result = subprocess.run(
-            [
-                "powershell.exe",
-                "-NoProfile",
-                "-Command",
-                f"$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; "
-                f"if ($null -eq $p) {{ exit 0 }}; "
-                f"Stop-Process -Id {pid} -Force",
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-            encoding="utf-8",
-            errors="ignore",
+        result = self._powershell(
+            f"$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; "
+            f"if ($null -eq $p) {{ exit 0 }}; "
+            f"Stop-Process -Id {pid} -Force",
         )
         if result.returncode != 0:
             raise RuntimeError(result.stderr.strip() or result.stdout.strip() or f"failed to kill pid {pid}")
@@ -983,8 +990,11 @@ class IdaLauncher:
             "if ($null -eq $p) { '0' } else { '1' }"
         )
         if result.returncode != 0:
-            return False
-        return result.stdout.strip() == "1"
+            raise RuntimeError(result.stderr.strip() or result.stdout.strip() or f"failed to query pid {pid}")
+        state = result.stdout.strip()
+        if state not in {"0", "1"}:
+            raise RuntimeError(f"invalid process state for pid {pid}: {state!r}")
+        return state == "1"
 
     def lookup_listener_pid(self, endpoint_url: str) -> int | None:
         parsed = urlsplit(endpoint_url)
