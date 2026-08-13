@@ -1,3 +1,4 @@
+import inspect
 import time
 import unittest
 from datetime import timedelta
@@ -31,6 +32,66 @@ class DaemonBuildTokenTests(unittest.TestCase):
         ):
             server._replace_incompatible_daemon()
         terminate.assert_called_once_with(42)
+
+    def test_idle_stdio_renews_daemon_lease_without_client_ping(self) -> None:
+        previous_client_id = server.CLIENT_ID
+        server.CLIENT_ID = "client-test"
+        try:
+            with patch.object(server, "_daemon_request_sync", return_value={"ok": True}) as request, patch.object(
+                server, "_connect_stdio_client"
+            ) as reconnect:
+                self.assertTrue(server._renew_stdio_client_lease())
+            request.assert_called_once_with(
+                "heartbeat_client",
+                {"client_id": "client-test"},
+                timeout_sec=min(5.0, server.STDIO_DISCONNECT_TIMEOUT_SEC),
+            )
+            reconnect.assert_not_called()
+            source = inspect.getsource(server._run_stdio_server)
+            self.assertNotIn("send_ping", source)
+            self.assertNotIn('heartbeat_failed', source)
+        finally:
+            server.CLIENT_ID = previous_client_id
+
+    def test_failed_lease_renewal_does_not_replace_client(self) -> None:
+        previous_client_id = server.CLIENT_ID
+        server.CLIENT_ID = "client-stale"
+        try:
+            with patch.object(server, "_daemon_request_sync", return_value={"ok": False}), patch.object(
+                server, "_connect_stdio_client"
+            ) as reconnect:
+                self.assertFalse(server._renew_stdio_client_lease())
+            reconnect.assert_not_called()
+        finally:
+            server.CLIENT_ID = previous_client_id
+
+    def test_client_disconnect_saves_managed_headless_session(self) -> None:
+        registry = SessionRegistry()
+        record = registry.register_managed_session(
+            engine="headless",
+            display_name="sample",
+            binary_path="sample.bin",
+            idb_path="sample.i64",
+            owner_pid=42,
+            endpoint_url="http://127.0.0.1:12345",
+        )
+        registry.update_managed_session(record.session_id, status="ready")
+        with patch.object(server, "registry", registry), patch.object(
+            server, "_client_current_sessions", {}
+        ), patch.object(server, "_client_last_seen", {}), patch.object(
+            server, "_client_infos", {}
+        ), patch.object(server, "_client_cwds", {}):
+            client = server._client_connect(client_name="test", client_pid=1, client_cwd="/tmp")
+            client_id = client["client_id"]
+            registry.attach_client(record.session_id, client_id)
+            server._client_set_current_session(client_id, record.session_id)
+            with patch.object(server, "_terminate_session_record", return_value={"ok": True}) as terminate:
+                result = server._client_disconnect(client_id, reason="test_disconnect")
+
+        self.assertEqual(result["auto_closed_session_ids"], [record.session_id])
+        terminate.assert_called_once()
+        self.assertTrue(terminate.call_args.kwargs["save"])
+        self.assertEqual(terminate.call_args.kwargs["reason"], "test_disconnect")
 
 
 def _stale_status() -> dict:

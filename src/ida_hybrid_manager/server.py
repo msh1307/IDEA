@@ -223,8 +223,8 @@ def _apply_mcp_profile(profile: str) -> str:
     return normalized
 
 
-def _stdio_debug(message: str) -> None:
-    if not os.getenv("IDA_HYBRID_STDIO_DEBUG"):
+def _stdio_debug(message: str, *, verbose: bool = False) -> None:
+    if verbose and not os.getenv("IDA_HYBRID_STDIO_DEBUG"):
         return
     _append_bounded_log(STDIO_DEBUG_PATH, message)
 
@@ -579,13 +579,11 @@ def _compute_daemon_build_token() -> str:
 
 DAEMON_BUILD_TOKEN = _compute_daemon_build_token()
 STDIO_IDLE_TIMEOUT_SEC = max(0, int(os.getenv("IDA_MCP_STDIO_IDLE_TIMEOUT_SEC", "600") or 0))
-STDIO_PING_TIMEOUT_SEC = max(1.0, float(os.getenv("IDA_MCP_STDIO_PING_TIMEOUT_SEC", "10") or 10.0))
-STDIO_PING_FAILURES_BEFORE_EXIT = max(1, int(os.getenv("IDA_MCP_STDIO_PING_FAILURES_BEFORE_EXIT", "3") or 3))
 STDIO_IDLE_CHECK_INTERVAL_SEC = max(5.0, min(60.0, float(os.getenv("IDA_MCP_STDIO_IDLE_CHECK_INTERVAL_SEC", "30") or 30.0)))
 STDIO_DISCONNECT_TIMEOUT_SEC = max(1.0, float(os.getenv("IDA_MCP_STDIO_DISCONNECT_TIMEOUT_SEC", "60") or 60.0))
 STDIO_FORCE_EXIT_GRACE_SEC = max(0.1, float(os.getenv("IDA_MCP_STDIO_FORCE_EXIT_GRACE_SEC", "3") or 3.0))
 STDIO_PARENT_CHECK_INTERVAL_SEC = max(1.0, min(30.0, float(os.getenv("IDA_MCP_STDIO_PARENT_CHECK_INTERVAL_SEC", "5") or 5.0)))
-CLIENT_LEASE_TIMEOUT_SEC = max(60.0, float(os.getenv("IDA_MCP_CLIENT_LEASE_TIMEOUT_SEC", str(max(900, STDIO_IDLE_TIMEOUT_SEC * 2))) or 900.0))
+CLIENT_LEASE_TIMEOUT_SEC = max(60.0, float(os.getenv("IDA_MCP_CLIENT_LEASE_TIMEOUT_SEC", "600") or 600.0))
 CLIENT_LEASE_SWEEP_INTERVAL_SEC = max(10.0, min(120.0, float(os.getenv("IDA_MCP_CLIENT_LEASE_SWEEP_INTERVAL_SEC", "30") or 30.0)))
 SESSION_HEARTBEAT_LIVENESS_SEC = max(30.0, float(os.getenv("IDA_SESSION_HEARTBEAT_LIVENESS_SEC", "90") or 90.0))
 AUTO_PRUNE_HEADLESS_ENABLED = os.getenv("IDA_MCP_AUTO_PRUNE_HEADLESS", "1").strip().lower() not in {"0", "false", "no", "off"}
@@ -630,6 +628,15 @@ def _connect_stdio_client(reason: str = "connect") -> dict[str, Any]:
     CLIENT_ID = connect_info.get("client_id")
     _stdio_debug(f"connect_client ok reason={reason} client_id={CLIENT_ID}")
     return connect_info
+
+
+def _renew_stdio_client_lease() -> bool:
+    result = _daemon_request_sync(
+        "heartbeat_client",
+        {"client_id": CLIENT_ID},
+        timeout_sec=min(5.0, STDIO_DISCONNECT_TIMEOUT_SEC),
+    )
+    return bool(isinstance(result, dict) and result.get("ok"))
 
 
 def _remember_client_session(result: Any) -> None:
@@ -719,7 +726,7 @@ async def _run_stdio_server() -> None:
             async with read_stream_writer:
                 async for line in stdin:
                     last_activity_at = time.monotonic()
-                    _stdio_debug(f"stdin line: {line[:200]!r}")
+                    _stdio_debug(f"stdin line: {line[:200]!r}", verbose=True)
                     try:
                         message = mcp_types.JSONRPCMessage.model_validate_json(line)
                     except Exception as exc:
@@ -727,14 +734,15 @@ async def _run_stdio_server() -> None:
                         await read_stream_writer.send(exc)
                         continue
                     await read_stream_writer.send(SessionMessage(message))
-                _stdio_debug("stdin_reader eof")
         except Exception as exc:
             _stdio_debug(f"stdin_reader exception: {exc!r}")
             _stdio_debug(traceback.format_exc())
             raise
+        else:
+            _stdio_debug("stdin_reader eof")
+            await _force_exit_stdio("stdin_eof")
         finally:
             _stdio_debug("stdin_reader stop")
-            await _force_exit_stdio("stdin_eof")
 
     async def stdout_writer() -> None:
         _stdio_debug("stdout_writer start")
@@ -742,7 +750,7 @@ async def _run_stdio_server() -> None:
             async with write_stream_reader:
                 async for session_message in write_stream_reader:
                     payload = session_message.message.model_dump_json(by_alias=True, exclude_none=True)
-                    _stdio_debug(f"stdout line: {payload[:200]!r}")
+                    _stdio_debug(f"stdout line: {payload[:200]!r}", verbose=True)
                     await stdout.write(payload + "\n")
                     await stdout.flush()
         except Exception as exc:
@@ -786,45 +794,28 @@ async def _run_stdio_server() -> None:
                     active_requests = max(0, active_requests - 1)
 
         async def idle_monitor() -> None:
-            nonlocal last_activity_at
-            ping_failures = 0
             _stdio_debug(
-                "idle monitor start "
-                f"timeout={STDIO_IDLE_TIMEOUT_SEC}s ping_timeout={STDIO_PING_TIMEOUT_SEC}s "
-                f"interval={STDIO_IDLE_CHECK_INTERVAL_SEC}s failures_before_exit={STDIO_PING_FAILURES_BEFORE_EXIT}"
+                "lease monitor start "
+                f"preinit_timeout={STDIO_IDLE_TIMEOUT_SEC}s interval={STDIO_IDLE_CHECK_INTERVAL_SEC}s"
             )
-            if STDIO_IDLE_TIMEOUT_SEC <= 0:
-                return
             while True:
                 await anyio.sleep(STDIO_IDLE_CHECK_INTERVAL_SEC)
                 if active_requests > 0:
                     continue
-                idle_for = time.monotonic() - last_activity_at
-                if idle_for < STDIO_IDLE_TIMEOUT_SEC:
-                    continue
                 if session.client_params is None:
-                    _stdio_debug(f"idle pre-initialize timeout idle_sec={idle_for:.1f}")
+                    idle_for = time.monotonic() - last_activity_at
+                    if STDIO_IDLE_TIMEOUT_SEC <= 0 or idle_for < STDIO_IDLE_TIMEOUT_SEC:
+                        continue
+                    _stdio_debug(f"pre-initialize timeout idle_sec={idle_for:.1f}")
                     await _force_exit_stdio("pre_initialize_idle_timeout")
-                _stdio_debug(f"idle heartbeat start idle_sec={idle_for:.1f}")
+                    continue
                 try:
-                    with anyio.fail_after(STDIO_PING_TIMEOUT_SEC):
-                        await session.send_ping()
-                    if CLIENT_ID:
-                        await anyio.to_thread.run_sync(
-                            lambda: _daemon_request_sync(
-                                "heartbeat_client",
-                                {"client_id": CLIENT_ID},
-                                timeout_sec=STDIO_DISCONNECT_TIMEOUT_SEC,
-                            )
-                        )
-                    ping_failures = 0
-                    last_activity_at = time.monotonic()
-                    _stdio_debug("idle heartbeat ok")
+                    renewed = await anyio.to_thread.run_sync(_renew_stdio_client_lease)
                 except Exception as exc:
-                    ping_failures += 1
-                    _stdio_debug(f"idle heartbeat failed count={ping_failures}: {exc!r}")
-                    if ping_failures >= STDIO_PING_FAILURES_BEFORE_EXIT:
-                        await _force_exit_stdio("heartbeat_failed")
+                    _stdio_debug(f"lease renewal failed: {exc!r}")
+                    continue
+                if not renewed:
+                    _stdio_debug("lease renewal returned false")
 
         async def parent_monitor() -> None:
             _stdio_debug(f"parent monitor start initial_parent_pid={initial_parent_pid}")
@@ -6333,7 +6324,12 @@ def main() -> None:
         _stdio_debug("shared daemon ready")
         _connect_stdio_client("stdio_start")
         try:
-            anyio.run(_run_stdio_server)
+            try:
+                anyio.run(_run_stdio_server)
+            except Exception as exc:
+                _stdio_debug(f"stdio main exception: {exc!r}")
+                _stdio_debug(traceback.format_exc())
+                raise
         finally:
             _disconnect_stdio_client("stdio_shutdown")
         return
