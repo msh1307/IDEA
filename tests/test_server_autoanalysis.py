@@ -93,6 +93,52 @@ class DaemonBuildTokenTests(unittest.TestCase):
         self.assertTrue(terminate.call_args.kwargs["save"])
         self.assertEqual(terminate.call_args.kwargs["reason"], "test_disconnect")
 
+    def test_client_disconnect_leaves_shared_session_with_remaining_client(self) -> None:
+        registry = SessionRegistry()
+        record = registry.register_managed_session(
+            engine="headless",
+            display_name="sample",
+            binary_path="sample.bin",
+            idb_path="sample.i64",
+            owner_pid=42,
+            endpoint_url="http://127.0.0.1:12345",
+        )
+        registry.update_managed_session(record.session_id, status="ready")
+        with patch.object(server, "registry", registry), patch.object(
+            server, "_client_current_sessions", {}
+        ), patch.object(server, "_client_last_seen", {}), patch.object(
+            server, "_client_infos", {}
+        ), patch.object(server, "_client_cwds", {}):
+            first_id = server._client_connect(client_name="first")["client_id"]
+            second_id = server._client_connect(client_name="second")["client_id"]
+            registry.attach_client(record.session_id, first_id)
+            registry.attach_client(record.session_id, second_id)
+            with patch.object(server, "_terminate_session_record") as terminate:
+                result = server._client_disconnect(first_id, reason="shared_disconnect")
+
+            self.assertNotIn(first_id, server._client_current_sessions)
+            self.assertEqual(set(registry.get_session(record.session_id).attached_clients), {second_id})
+        self.assertEqual(result["auto_closed_session_ids"], [])
+        self.assertEqual(result["auto_close_errors"], [])
+        terminate.assert_not_called()
+
+    def test_tool_schema_compaction_preserves_property_named_title(self) -> None:
+        compact = server._compact_tool_schema(
+            {
+                "title": "Root",
+                "properties": {
+                    "title": {"title": "Title", "type": "string"},
+                    "items": {"title": "Items", "type": "array", "items": {"title": "Item", "type": "string"}},
+                },
+            }
+        )
+        self.assertNotIn("title", compact)
+        self.assertEqual(compact["properties"]["title"], {"type": "string"})
+        self.assertEqual(compact["properties"]["items"]["items"], {"type": "string"})
+
+    def test_list_session_tools_defaults_to_names_only(self) -> None:
+        self.assertTrue(inspect.signature(server.list_session_tools).parameters["names_only"].default)
+
 
 def _stale_status() -> dict:
     return {

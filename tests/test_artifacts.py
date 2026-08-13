@@ -20,6 +20,8 @@ class ArtifactTests(unittest.TestCase):
             self.assertIsNotNone(artifact)
             self.assertEqual(bounded["artifact_id"], artifact["artifact_id"])
             self.assertEqual(bounded["session_id"], "session-1")
+            self.assertEqual(bounded["preview"]["code_lines"], 1)
+            self.assertEqual(bounded["preview"]["read_field"], "code")
             stored = json.loads(Path(bounded["path"]).read_text(encoding="utf-8"))
             self.assertEqual(stored, payload)
 

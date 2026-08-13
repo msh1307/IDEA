@@ -91,9 +91,9 @@ Useful tools:
 - `close_session`
 - `list_alive_sessions`
 - `call_session_tool`
-- `list_session_tools(names_only=true)` → `describe_session_tool` → `call_session_tool` is the low-context discovery path.
+- `list_session_tools()` returns names only by default; use `describe_session_tool` and then `call_session_tool` for low-context discovery.
 - Results larger than the inline budget are retained as artifacts up to `IDA_MCP_ARTIFACT_MAX_BYTES`; use `read_artifact(artifact_id, field, pattern, start_line, line_count)` for bounded or grep-like reads. Larger results fail compactly and should be written directly with `write_session_tool_output` or an export path.
-- `IDA_MCP_MAX_INLINE_BYTES` (default 32768) and `IDA_MCP_MAX_ARTIFACT_READ_BYTES` (default 16384) tune result/read budgets.
+- `IDA_MCP_MAX_INLINE_BYTES` (default 16384) and `IDA_MCP_MAX_ARTIFACT_READ_BYTES` (default 16384) tune result/read budgets.
 - Temporary result artifacts are cleaned opportunistically after `IDA_MCP_ARTIFACT_TTL_SEC` (default 1800s) and capped by `IDA_MCP_ARTIFACT_MAX_BYTES` (default 256MB). Writes are atomic, so a WSL/daemon interruption leaves at most a short-lived temp file; debug logs rotate at `IDA_MCP_LOG_MAX_BYTES` (default 8MB).
 - `replay_function` captures a stopped live-debugger function seed (or a bounded static seed) and runs it in an isolated Unicorn worker. Reuse its `snapshot_id` with `memory_patches` to test alternate inputs; if execution faults on an uncaptured page, add that page in `regions` with `refresh=true`. Use `read_replay_memory` for bounded snapshot reads. Snapshot page permissions are enforced, so unmapped and read/write/execute protection faults are reported. Replay never writes the IDA process or IDB.
 - Replay breakpoints are declarative and worker-local: `breakpoints=[{"at":"0x...","action":"inspect|skip","size":2,"capture_registers":["RAX"],"capture_memory":[{"addr":"0x...","size":64}],"set_registers":{"RAX":"0"},"writes":[...]}]` inspects before, or skips, a chosen instruction. `readback=[{"addr":"0x...","size":256}]` returns final worker memory. Legacy `hooks`/`inspect` fields remain accepted; invalid or failed hooks stop replay instead of silently changing state.

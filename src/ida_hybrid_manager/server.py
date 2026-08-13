@@ -63,7 +63,7 @@ def _env_int(name: str, default: int, minimum: int = 1) -> int:
         return default
 
 
-MCP_INLINE_RESULT_BYTES = _env_int("IDA_MCP_MAX_INLINE_BYTES", 32 * 1024, minimum=1024)
+MCP_INLINE_RESULT_BYTES = _env_int("IDA_MCP_MAX_INLINE_BYTES", 16 * 1024, minimum=1024)
 MCP_ARTIFACT_READ_BYTES = _env_int("IDA_MCP_MAX_ARTIFACT_READ_BYTES", 16 * 1024, minimum=1024)
 MCP_ARTIFACT_TTL_SEC = _env_int("IDA_MCP_ARTIFACT_TTL_SEC", 30 * 60, minimum=60)
 MCP_ARTIFACT_MAX_BYTES = _env_int("IDA_MCP_ARTIFACT_MAX_BYTES", 256 * 1024 * 1024, minimum=1024 * 1024)
@@ -200,8 +200,25 @@ LITE_MCP_TOOLS = {
 _DISCOVERED_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {}
 
 
+def _compact_tool_schema(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_compact_tool_schema(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    compact: dict[str, Any] = {}
+    for key, item in value.items():
+        if key == "title":
+            continue
+        if key in {"properties", "patternProperties", "$defs", "definitions"} and isinstance(item, dict):
+            compact[key] = {name: _compact_tool_schema(schema) for name, schema in item.items()}
+        else:
+            compact[key] = _compact_tool_schema(item)
+    return compact
+
+
 def _capture_tool_schemas() -> None:
     for tool in mcp._tool_manager.list_tools():
+        tool.parameters = _compact_tool_schema(dict(tool.parameters or {}))
         if tool.name not in _DISCOVERED_TOOL_SCHEMAS:
             _DISCOVERED_TOOL_SCHEMAS[tool.name] = {
                 "name": tool.name,
@@ -1028,9 +1045,10 @@ def _close_detached_client_sessions(
             continue
         if record.engine != "headless" or record.source != "manager_created" or not record.closable:
             continue
+        if record.attached_clients or record.active_ops > 0:
+            continue
         closable, error = registry.begin_close(record.session_id)
         if error is not None or closable is None:
-            auto_close_errors.append({"session_id": record.session_id, "error": str(error or "begin_close_failed")})
             continue
         record_agent_cwd = str(
             client_info.get("client_cwd")
@@ -2692,6 +2710,15 @@ def _artifact_preview(payload: Any) -> dict[str, Any]:
             preview["instruction_count"] = len(payload["instructions"])
         if isinstance(payload.get("code"), str):
             preview["code_chars"] = len(payload["code"])
+            preview["code_lines"] = len(payload["code"].splitlines())
+            preview["read_field"] = "code"
+        elif isinstance(payload.get("decompile"), dict) and isinstance(payload["decompile"].get("code"), str):
+            code = payload["decompile"]["code"]
+            preview["code_chars"] = len(code)
+            preview["code_lines"] = len(code.splitlines())
+            preview["read_field"] = "decompile.code"
+        elif isinstance(payload.get("instructions"), list):
+            preview["read_field"] = "instructions"
         return preview
     if isinstance(payload, list):
         return {"item_count": len(payload)}
@@ -4238,7 +4265,7 @@ def _filter_session_tools_payload(result: Any, *, names_only: bool = False, filt
     return compact
 
 
-async def _local_list_session_tools(session_id: str = "", client_id: str | None = None, names_only: bool = False, filter_text: str = "") -> dict[str, Any]:
+async def _local_list_session_tools(session_id: str = "", client_id: str | None = None, names_only: bool = True, filter_text: str = "") -> dict[str, Any]:
     record = _current_or_explicit(session_id or None, client_id=client_id)
     with _track_session_operation(record.session_id):
         with record.write_lock:
@@ -4693,7 +4720,7 @@ def _dispatch_operation(op_name: str, payload: dict[str, Any]) -> Any:
         "list_session_tools": lambda **kwargs: _local_list_session_tools(
             kwargs.get("session_id", ""),
             client_id=client_id,
-            names_only=bool(kwargs.get("names_only", False)),
+            names_only=bool(kwargs.get("names_only", True)),
             filter_text=str(kwargs.get("filter", "") or kwargs.get("query", "") or ""),
         ),
         "describe_session_tool": lambda **kwargs: _local_describe_session_tool(
@@ -5483,8 +5510,8 @@ def prune_alive_sessions(
     ))
 
 
-@mcp.tool(description="List backend tools exposed by a session. Use names_only=true and/or filter='rename|struct|export' to avoid large tool-list responses.", structured_output=False)
-async def list_session_tools(session_id: str = "", names_only: bool = False, filter: str = "") -> mcp_types.CallToolResult:
+@mcp.tool(description="List backend tool names by default; set names_only=false or filter='rename|struct|export' for descriptions.", structured_output=False)
+async def list_session_tools(session_id: str = "", names_only: bool = True, filter: str = "") -> mcp_types.CallToolResult:
     if ACTIVE_BACKEND == "daemon":
         return _mcp_result(await _daemon_request_async("list_session_tools", {"session_id": session_id, "names_only": names_only, "filter": filter, "client_id": CLIENT_ID}))
     return _mcp_result(await _local_list_session_tools(session_id=session_id, client_id=CLIENT_ID, names_only=names_only, filter_text=filter))
