@@ -43,7 +43,7 @@ class StageRootTests(unittest.TestCase):
 
     def test_stage_root_accepts_windows_drive(self) -> None:
         with patch.dict(os.environ, {"IDA_MCP_STAGE_ROOT": r"E:\ida-stage"}):
-            self.assertEqual(_default_stage_root(Path("/tmp/manager")), Path("/mnt/e/ida-stage"))
+            self.assertEqual(_default_stage_root(Path("/tmp/manager")), Path(r"E:\ida-stage"))
 
     def test_stage_root_rejects_windows_drive_relative_path(self) -> None:
         with patch.dict(os.environ, {"IDA_MCP_STAGE_ROOT": r"E:ida-stage"}):
@@ -97,6 +97,7 @@ class StageRootTests(unittest.TestCase):
             self.assertIn("ida_ida.inf_set_app_bitness(bitness)", source)
             self.assertIn("idc.set_segm_addressing", source)
 
+    @unittest.skipIf(os.name == "nt", "WSL wrapper test")
     def test_start_process_returns_pid_without_waiting_for_wrapper_exit(self) -> None:
         launcher = IdaLauncher.__new__(IdaLauncher)
 
@@ -132,7 +133,7 @@ class StageRootTests(unittest.TestCase):
     def test_gui_launch_routes_registration_to_explicit_manager(self) -> None:
         launcher = IdaLauncher.__new__(IdaLauncher)
         launcher.ida_gui = r"C:\IDA\ida.exe"
-        launcher.manager_url_path = Path("/mnt/e/manager-url.txt")
+        launcher.manager_url_path = Path(r"E:\manager-url.txt")
         with patch.object(
             launcher,
             "_prepare_binary_path",

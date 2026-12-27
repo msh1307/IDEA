@@ -84,8 +84,7 @@ def _processor_name() -> str:
     try:
         return str(ida_ida.inf_get_procname() or "")
     except Exception:
-        info = getattr(idaapi, "get_inf_structure", lambda: None)()
-        return str(getattr(info, "procname", "") if info is not None else "")
+        return ""
 
 
 def _database_bitness() -> int:
@@ -561,12 +560,6 @@ def _iter_swig_vector(vec):
 def _iter_eamap_entries(eamap):
     if eamap is None:
         return
-    try:
-        for ea, items in eamap.items():
-            yield int(ea), items
-        return
-    except Exception:
-        pass
     if not hasattr(ida_hexrays, "eamap_begin"):
         return
     try:
@@ -1345,7 +1338,7 @@ def _classify_xref_access(ea: int) -> dict[str, Any]:
             "basis": "instruction_decode_failed",
         }
     mem_operand_types = {ida_ua.o_mem, ida_ua.o_phrase, ida_ua.o_displ}
-    ops = [insn.ops[idx] for idx in range(ida_ua.UA_MAXOP) if insn.ops[idx].type != ida_ua.o_void]
+    ops = [insn.ops[idx] for idx in range(ida_ida.UA_MAXOP) if insn.ops[idx].type != ida_ua.o_void]
     if not ops:
         return {
             "access_hint": "unknown",

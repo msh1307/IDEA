@@ -20,6 +20,7 @@ from typing import (
 
 import ida_funcs
 import ida_hexrays
+import ida_ida
 import ida_kernwin
 import ida_nalt
 import ida_typeinf
@@ -416,15 +417,8 @@ class Page(TypedDict, Generic[T]):
 
 
 def get_image_size() -> int:
-    try:
-        info = idaapi.get_inf_structure()
-        omin_ea = info.omin_ea
-        omax_ea = info.omax_ea
-    except AttributeError:
-        import ida_ida
-
-        omin_ea = ida_ida.inf_get_omin_ea()
-        omax_ea = ida_ida.inf_get_omax_ea()
+    omin_ea = ida_ida.inf_get_omin_ea()
+    omax_ea = ida_ida.inf_get_omax_ea()
     image_size = omax_ea - omin_ea
     header = idautils.peutils_t().header()
     if header and header[:4] == b"PE\0\0":
@@ -933,7 +927,7 @@ def get_assembly_lines(ea: int) -> str:
     for item_ea in idautils.FuncItems(func.start_ea):
         mnem = idc.print_insn_mnem(item_ea) or ""
         ops = []
-        for n in range(8):
+        for n in range(ida_ida.UA_MAXOP):
             if idc.get_operand_type(item_ea, n) == idaapi.o_void:
                 break
             ops.append(idc.print_operand(item_ea, n) or "")

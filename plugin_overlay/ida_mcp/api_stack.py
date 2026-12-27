@@ -68,6 +68,7 @@ def declare_stack(
                 continue
 
             ea = parse_address(offset)
+            fpoff = ida_frame.soff_to_fpoff(func, ea)
 
             frame_tif = ida_typeinf.tinfo_t()
             if not ida_frame.get_func_frame(frame_tif, func):
@@ -77,7 +78,7 @@ def declare_stack(
                 continue
 
             tif = get_type_by_name(type_name)
-            if not ida_frame.define_stkvar(func, var_name, ea, tif):
+            if not ida_frame.define_stkvar(func, var_name, fpoff, tif):
                 results.append(
                     {"addr": fn_addr, "name": var_name, "error": "Failed to define"}
                 )

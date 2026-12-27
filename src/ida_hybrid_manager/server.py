@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AsyncExitStack, contextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from datetime import datetime
 import hashlib
 from io import TextIOWrapper
@@ -3952,8 +3952,13 @@ def _terminate_session_record(
                 call_backend_tool_any(_backend_candidates(record), "save_database", {}, timeout_sec=SAVE_BACKEND_TIMEOUT_SEC)
             )
             cleanup["save_database"] = save_result
-            if isinstance(save_result, dict) and save_result.get("ok") is False:
-                errors.append({"step": "save_database", "error": str(save_result.get("error") or "save_database returned ok=false")})
+            if isinstance(save_result, dict):
+                if _backend_tool_is_error(save_result):
+                    errors.append({"step": "save_database", "error": "save_database returned an MCP error"})
+                else:
+                    save_payload = _backend_structured_content(save_result)
+                    if save_payload.get("ok") is False:
+                        errors.append({"step": "save_database", "error": str(save_payload.get("error") or "save_database returned ok=false")})
         except Exception as exc:
             errors.append({"step": "save_database", "error": str(exc)})
         if errors and not force:
@@ -3984,7 +3989,7 @@ def _terminate_session_record(
 
     remaining_pids: list[int] = []
     unconfirmed_pids: list[int] = []
-    for pid in kill_pids:
+    for pid in validated_kill_pids:
         try:
             if launcher.is_process_alive(pid):
                 remaining_pids.append(pid)
@@ -4160,6 +4165,13 @@ def _local_prune_alive_sessions(
                 registry.cancel_close(record.session_id)
                 skipped.append({**_prune_session_summary(record, scope), "reason": str(exc)})
                 continue
+            if not result.get("ok"):
+                skipped.append({
+                    **_prune_session_summary(record, scope),
+                    "reason": result.get("error") or "close_failed",
+                    "result": result,
+                })
+                continue
             closed.append({
                 **_prune_session_summary(record, scope),
                 "output_dir": target_output_dir or "source_path",
@@ -4306,6 +4318,144 @@ async def _local_describe_session_tool(tool_name: str, session_id: str = "", cli
     }
 
 
+_STRUCT_OBJECT_LOCK_TOOLS = {
+    "create_struct",
+    "upsert_struct",
+    "create_padded_struct_from_map",
+    "apply_struct",
+    "apply_struct_to_many",
+}
+
+
+def _lock_token(value: Any) -> str:
+    text = str(value if value is not None else "").strip().lower()
+    if not text:
+        return ""
+    try:
+        return hex(int(text, 0))
+    except (TypeError, ValueError):
+        return text
+
+
+def _struct_object_lock_keys(tool_name: str, payload: dict[str, Any]) -> list[str]:
+    if tool_name not in _STRUCT_OBJECT_LOCK_TOOLS:
+        return []
+    keys: set[str] = set()
+    if tool_name in {"create_struct", "upsert_struct", "create_padded_struct_from_map"}:
+        name = str(payload.get("name") or "").strip().lower()
+        if name:
+            keys.add("struct:" + name)
+    elif tool_name == "apply_struct":
+        name = str(payload.get("struct_name") or payload.get("name") or "").strip().lower()
+        if name:
+            keys.add("struct:" + name)
+        token = _lock_token(payload.get("addr"))
+        if token:
+            keys.add("addr:" + token)
+            keys.add("addr_any")
+    elif tool_name == "apply_struct_to_many":
+        name = str(payload.get("struct_name") or payload.get("name") or "").strip().lower()
+        if name:
+            keys.add("struct:" + name)
+        items = payload.get("items")
+        if isinstance(items, dict):
+            items = [items]
+        if isinstance(items, list):
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                for field in ("addr", "func_addr", "func_ea"):
+                    token = _lock_token(item.get(field))
+                    if token:
+                        keys.add("addr:" + token)
+                        keys.add("addr_any")
+    return sorted(keys)
+
+
+class _ThreadingRWLock:
+    def __init__(self) -> None:
+        self._condition = threading.Condition(threading.Lock())
+        self._readers = 0
+        self._writer = False
+
+    def acquire_shared(self) -> None:
+        with self._condition:
+            while self._writer:
+                self._condition.wait()
+            self._readers += 1
+
+    def release_shared(self) -> None:
+        with self._condition:
+            self._readers -= 1
+            if self._readers == 0:
+                self._condition.notify_all()
+
+    def acquire_exclusive(self) -> None:
+        with self._condition:
+            while self._writer or self._readers:
+                self._condition.wait()
+            self._writer = True
+
+    def release_exclusive(self) -> None:
+        with self._condition:
+            self._writer = False
+            self._condition.notify_all()
+
+
+def _get_async_rwlock(record) -> _ThreadingRWLock:
+    with record.object_locks_guard:
+        lock = record.async_rwlock
+        if lock is None:
+            lock = _ThreadingRWLock()
+            record.async_rwlock = lock
+        return lock
+
+
+def _get_async_object_lock(record, key: str) -> threading.Lock:
+    with record.object_locks_guard:
+        lock = record.async_locks.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            record.async_locks[key] = lock
+        return lock
+
+
+@asynccontextmanager
+async def _acquire_async_object_locks(record, keys: list[str]):
+    locks: list[threading.Lock] = []
+    try:
+        for key in sorted(set(keys)):
+            lock = _get_async_object_lock(record, key)
+            await asyncio.to_thread(lock.acquire)
+            locks.append(lock)
+        yield
+    finally:
+        for lock in reversed(locks):
+            lock.release()
+
+
+@asynccontextmanager
+async def _session_call_lock_async(record, tool_name: str, payload: dict[str, Any], may_mutate: bool):
+    if not may_mutate:
+        yield
+        return
+    keys = _struct_object_lock_keys(tool_name, payload)
+    rwlock = _get_async_rwlock(record)
+    if keys:
+        await asyncio.to_thread(rwlock.acquire_shared)
+        try:
+            async with _acquire_async_object_locks(record, keys):
+                yield
+        finally:
+            rwlock.release_shared()
+        return
+    await asyncio.to_thread(rwlock.acquire_exclusive)
+    try:
+        yield
+    finally:
+        rwlock.release_exclusive()
+
+
 async def _local_call_session_tool(tool_name: str, arguments: Any = None, session_id: str = "", client_id: str | None = None) -> dict[str, Any]:
     record = _current_or_explicit(session_id or None, client_id=client_id)
     with _track_session_operation(record.session_id):
@@ -4320,11 +4470,12 @@ async def _local_call_session_tool(tool_name: str, arguments: Any = None, sessio
         analysis_timeout_sec = backend_payload.pop("analysis_timeout_sec", None)
         allow_incomplete_analysis = _bool_payload_value(backend_payload, "allow_incomplete_analysis", False)
         backend_payload.pop("allow_incomplete_analysis", None)
-        with record.write_lock:
+        may_mutate = _backend_tool_may_mutate(tool_name, backend_payload)
+        lock_keys = _struct_object_lock_keys(tool_name, backend_payload)
+        async with _session_call_lock_async(record, tool_name, backend_payload, may_mutate):
             latest = registry.get_session(record.session_id)
             if latest is None:
                 raise ValueError(f"Unknown session: {record.session_id}")
-            may_mutate = _backend_tool_may_mutate(tool_name, backend_payload)
             if may_mutate:
                 current_txid = latest.txid
                 seen_txid = attachment.get("last_seen_txid")
@@ -4383,6 +4534,7 @@ async def _local_call_session_tool(tool_name: str, arguments: Any = None, sessio
                         tool_name,
                         backend_payload,
                         timeout_sec=_backend_tool_timeout_sec(tool_name),
+                        lock_keys=lock_keys,
                     )
                 except BackendTimeoutError as exc:
                     _daemon_debug(f"backend timeout during mutating tool session_id={latest.session_id} tool={tool_name}")
@@ -4429,6 +4581,7 @@ async def _local_call_session_tool(tool_name: str, arguments: Any = None, sessio
                     tool_name,
                     backend_payload,
                     timeout_sec=_backend_tool_timeout_sec(tool_name),
+                    lock_keys=lock_keys,
                 )
                 touched = registry.touch_client(latest.session_id, client_id) or latest
                 return _augment_session_meta(

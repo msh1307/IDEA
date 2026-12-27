@@ -386,6 +386,9 @@ class SessionRegistry:
             record.closing = False
             record.metadata["unregister_reason"] = reason
             record.last_seen = utc_now()
+            record.object_locks.clear()
+            record.async_locks.clear()
+            record.async_rwlock = None
             return record
 
     def _effective_status(self, record: SessionRecord) -> str:

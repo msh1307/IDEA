@@ -90,10 +90,13 @@ async def call_backend_tool(
     arguments: dict[str, Any] | None = None,
     *,
     timeout_sec: float = 30.0,
+    lock_keys: list[str] | None = None,
 ) -> dict[str, Any]:
     normalized = _normalize_endpoint(endpoint)
     if normalized["transport"] == "native-http":
         payload = {"tool_name": name, "arguments": arguments or {}}
+        if lock_keys:
+            payload["lock_keys"] = list(lock_keys)
         try:
             response = await asyncio.to_thread(_native_post_json, normalized["url"], "/api/tools/call", payload, timeout_sec)
         except error.HTTPError as exc:
@@ -145,11 +148,12 @@ async def call_backend_tool_any(
     arguments: dict[str, Any] | None = None,
     *,
     timeout_sec: float = 30.0,
+    lock_keys: list[str] | None = None,
 ) -> dict[str, Any]:
     last_error: Exception | None = None
     for endpoint in endpoints:
         try:
-            return await call_backend_tool(endpoint, name, arguments, timeout_sec=timeout_sec)
+            return await call_backend_tool(endpoint, name, arguments, timeout_sec=timeout_sec, lock_keys=lock_keys)
         except BackendTimeoutError:
             # A timed-out IDA call may still be finishing on IDA's main
             # thread. Trying another host alias would submit it twice.

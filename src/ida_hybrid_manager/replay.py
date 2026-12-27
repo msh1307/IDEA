@@ -448,6 +448,7 @@ def _emulate_once(snapshot: dict[str, Any], arguments: Any, max_steps: int, trac
             if unknown:
                 return {"ok": False, "error": "Unknown replay registers", "registers_failed": unknown}
             _set_registers(uc, ids, overrides)
+            sp = int(uc.reg_read(ids[sp_name]))
         argument_values = arguments.get("args") if isinstance(arguments.get("args"), list) else []
         patch_values = arguments.get("memory_patches")
     patches_applied, patches_failed = _apply_memory_patches(uc, mapped, patch_values)
@@ -464,7 +465,8 @@ def _emulate_once(snapshot: dict[str, Any], arguments: Any, max_steps: int, trac
         if name in ids:
             uc.reg_write(ids[name], _int_value(value, 0) or 0)
 
-    thumb_mode = arch == "arm" and str((snapshot.get("architecture") or {}).get("mode") or "").lower() == "thumb"
+    architecture = snapshot.get("architecture")
+    thumb_mode = arch == "arm" and str((architecture if isinstance(architecture, dict) else {}).get("mode") or "").lower() == "thumb"
     sentinel = 0x7FFE00000000 if bits == 64 else 0x7FFE0000
     if thumb_mode:
         sentinel |= 1
@@ -572,7 +574,7 @@ def _emulate_once(snapshot: dict[str, Any], arguments: Any, max_steps: int, trac
                 })
         hook = hooks.get(address) or (hooks.get(address & ~1) if thumb_mode else None)
         if hook:
-            if hook_hits.get(address, 0) >= int(hook["max_hits"]):
+            if hook_hits.get(int(hook["addr"]), 0) >= int(hook["max_hits"]):
                 hooks_failed.append({"id": hook["id"], "addr": f"0x{address:X}", "error": "hook max_hits exceeded"})
                 stop_reason = "hook_limit"
                 uc_obj.emu_stop()
@@ -618,7 +620,7 @@ def _emulate_once(snapshot: dict[str, Any], arguments: Any, max_steps: int, trac
         "trace": trace,
         "trace_truncated": steps > len(trace),
         "memory_writes": writes,
-        "writes_truncated": write_limit > 0 and len(writes) >= write_limit,
+        "writes_truncated": write_limit > 0 and len(writes) > write_limit,
         "patches_applied": patches_applied,
         "patches_failed": patches_failed,
         "hooks_applied": hooks_applied,

@@ -254,13 +254,21 @@ class WindowsHostAdapter(WslHostAdapter):
         import msvcrt
 
         handle.seek(0)
-        if not handle.read(1):
-            handle.seek(0)
-            handle.write("\0")
-            handle.flush()
-        handle.seek(0)
-        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        deadline = time.monotonic() + 25.0
+        while True:
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.1)
         try:
+            handle.seek(0)
+            if not handle.read(1):
+                handle.seek(0)
+                handle.write("\0")
+                handle.flush()
             yield
         finally:
             handle.seek(0)
@@ -299,7 +307,7 @@ class WindowsHostAdapter(WslHostAdapter):
 
     def terminate_local_process(self, pid: int) -> None:
         subprocess.run(
-            ["taskkill.exe", "/PID", str(int(pid)), "/T", "/F"],
+            ["taskkill.exe", "/PID", str(int(pid)), "/F"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,

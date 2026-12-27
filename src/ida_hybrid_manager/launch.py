@@ -7,6 +7,7 @@ import stat
 import shutil
 import socket
 import subprocess
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -19,9 +20,10 @@ from .networking import candidate_windows_hosts, discover_windows_host
 from .pathing import normalize_path, to_windows_path, to_wsl_path
 
 
-DEFAULT_IDA_INSTALL = r"C:\Program Files\IDA Professional 9.3"
+DEFAULT_IDA_INSTALL = r"C:\Program Files\IDA Professional 9.5"
 DEFAULT_WINDOWS_USER = "USER"
 STAGE_METADATA_NAME = ".ida-hybrid-session.json"
+_OVERLAY_STAGE_LOCK = threading.Lock()
 
 
 def _architecture_options(
@@ -344,9 +346,10 @@ class IdaLauncher:
         target_package = target_root / "idea_ida_backend"
 
         if source_root.is_dir():
-            if target_package.exists():
-                shutil.rmtree(target_package)
-            shutil.copytree(source_root, target_package)
+            with _OVERLAY_STAGE_LOCK:
+                if target_package.exists():
+                    shutil.rmtree(target_package)
+                shutil.copytree(source_root, target_package)
             return to_windows_path(str(target_root)), "bundled-overlay"
 
         installed_package = rf"{self.plugin_root}\idea_ida_backend"

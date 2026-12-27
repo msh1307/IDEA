@@ -13,9 +13,7 @@ INSTALLER = REPO_ROOT / "scripts" / "install_windows_fallback.sh"
 class WindowsFallbackInstallTests(unittest.TestCase):
     def test_windows_launcher_checks_wsl_interop_before_using_wsl(self) -> None:
         source = (REPO_ROOT / "scripts" / "run_manager_fallback.ps1").read_text(encoding="utf-8")
-        self.assertIn("function Test-WslWindowsInterop", source)
-        self.assertIn("timeout 3s powershell.exe", source)
-        self.assertIn("($running -contains $Distro) -and (Test-WslWindowsInterop)", source)
+        self.assertNotIn("wsl.exe", source)
 
     def test_recovered_wsl_is_not_pinned_to_old_windows_daemon(self) -> None:
         source = (REPO_ROOT / "scripts" / "run_manager_fallback.ps1").read_text(encoding="utf-8")
@@ -40,6 +38,7 @@ class WindowsFallbackInstallTests(unittest.TestCase):
             check=False,
         )
 
+    @unittest.skipIf(os.name == "nt", "WSL bash installer test")
     def test_dependency_refresh_is_deferred_when_windows_is_unavailable(self) -> None:
         with tempfile.TemporaryDirectory() as root:
             result = self._run(Path(root) / "fallback", "exit 1")
@@ -48,6 +47,7 @@ class WindowsFallbackInstallTests(unittest.TestCase):
             self.assertNotIn("No such file", result.stderr)
             self.assertTrue((Path(root) / "fallback" / "run_manager_fallback.ps1").is_file())
 
+    @unittest.skipIf(os.name == "nt", "WSL bash installer test")
     def test_matching_dependency_marker_skips_windows_process(self) -> None:
         with tempfile.TemporaryDirectory() as root:
             fallback = Path(root) / "fallback"

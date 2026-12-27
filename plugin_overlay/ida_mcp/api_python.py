@@ -101,13 +101,11 @@ def py_eval(
             "ida_segregs": lazy_import("ida_segregs"),
             "ida_srclang": lazy_import("ida_srclang"),
             "ida_strlist": lazy_import("ida_strlist"),
-            "ida_struct": lazy_import("ida_struct"),
             "ida_tryblks": lazy_import("ida_tryblks"),
             "ida_typeinf": ida_typeinf,
             "ida_ua": lazy_import("ida_ua"),
             "ida_undo": lazy_import("ida_undo"),
             "ida_xref": ida_xref,
-            "ida_enum": lazy_import("ida_enum"),
             "parse_address": parse_address,
             "get_function": get_function,
         }

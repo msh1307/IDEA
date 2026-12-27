@@ -155,7 +155,7 @@ def _resolve_immediate_insn_start(
         end_ea = start + insn.size
         if not (start <= match_ea < end_ea):
             continue
-        for i in range(8):
+        for i in range(ida_ida.UA_MAXOP):
             op_type = _operand_type(insn, i)
             if op_type == ida_ua.o_void:
                 break
@@ -1108,7 +1108,7 @@ def _scan_insn_ranges(
 
             if any_val is not None and match:
                 found_any = False
-                for i in range(8):
+                for i in range(ida_ida.UA_MAXOP):
                     if _operand_type(insn, i) == ida_ua.o_void:
                         break
                     if _operand_value(insn, i) == any_val:

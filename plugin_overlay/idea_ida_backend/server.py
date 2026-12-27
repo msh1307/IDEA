@@ -15,6 +15,8 @@ class NativeToolServer:
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._tool_lock = threading.Lock()
+        self._locks: dict[str, threading.RLock] = {}
+        self._locks_guard = threading.Lock()
         self._running = False
 
     def start(self, host: str, port: int) -> None:
@@ -75,16 +77,28 @@ class NativeToolServer:
 
                 tool_name = str(payload.get("tool_name") or "")
                 arguments = payload.get("arguments")
-                if not server._tool_lock.acquire(blocking=False):
-                    self._json(409, {"ok": False, "error": "backend_busy"})
-                    return
+                lock_keys = payload.get("lock_keys") or []
+                held: list[threading.RLock] = []
+                if lock_keys:
+                    for key in sorted(set(str(item) for item in lock_keys)):
+                        with server._locks_guard:
+                            lock = server._locks.get(key)
+                            if lock is None:
+                                lock = threading.RLock()
+                                server._locks[key] = lock
+                        lock.acquire()
+                        held.append(lock)
+                else:
+                    server._tool_lock.acquire()
+                    held.append(server._tool_lock)
                 try:
                     result = call_tool(tool_name, arguments)
                 except Exception as exc:
                     self._json(500, {"ok": False, "error": str(exc)})
                     return
                 finally:
-                    server._tool_lock.release()
+                    for lock in reversed(held):
+                        lock.release()
                 self._json(200, {"ok": True, "result": result})
 
             def log_message(self, format: str, *args) -> None:

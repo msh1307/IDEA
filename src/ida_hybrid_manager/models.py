@@ -38,6 +38,10 @@ class SessionRecord:
     last_write_at: datetime | None = None
     active_ops: int = 0
     write_lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
+    object_locks: dict[str, threading.RLock] = field(default_factory=dict, repr=False, compare=False)
+    object_locks_guard: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
+    async_locks: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+    async_rwlock: Any = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
